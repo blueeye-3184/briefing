@@ -1,0 +1,62 @@
+// 블록 렌더링 규약을 검사합니다.
+use super::*;
+// 기존 운영 코드가 생성한 블록 JSON과 글자 단위로 대조합니다.
+#[test]
+fn python_parity() {
+    // 커밋된 fixture이므로 Python 실행 환경이 필요하지 않습니다.
+    let v: Value = serde_json::from_str(include_str!("../fixtures/notion-parity.json")).unwrap();
+    // 제목·목록·링크·긴 한글 문단을 한 번에 비교합니다.
+    assert_eq!(
+        json!(blocks(v["content"].as_str().unwrap()).unwrap()),
+        v["blocks"]
+    );
+}
+// 본문 병합 시 링크가 모두 유지되는지 검사합니다.
+#[test]
+fn budget() {
+    // 90블록을 넘는 97개 항목을 생성합니다.
+    let input = (0..97)
+        .map(|i| format!("- 문단 {i} [근거](https://example.org/{i})"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    // 압축 결과에서 링크 순서와 수를 확인합니다.
+    let compact = blocks(&input).unwrap();
+    // Notion 요청당 상한을 준수합니다.
+    assert!(compact.len() <= 90);
+    // 마지막 링크까지 보존됐는지 확인합니다.
+    let links: Vec<_> = compact
+        .iter()
+        .flat_map(|b| signature(b).1)
+        .filter_map(|(_, u)| u)
+        .collect();
+    // 순서와 URL 모두 입력과 일치해야 합니다.
+    assert_eq!(
+        links,
+        (0..97)
+            .map(|i| format!("https://example.org/{i}"))
+            .collect::<Vec<_>>()
+    );
+    // 제목은 임의로 병합하거나 제거할 수 없습니다.
+    assert!(blocks(&["# 제목"; 91].join("\n")).is_err());
+}
+
+// 완성본과 부분본을 구분해 재실행 시 중복 발행을 방지합니다.
+#[test]
+fn existing_report() {
+    // 새로운 Rust 게시본과 기존 Python 게시본이 공유하는 구조입니다.
+    let full = blocks(
+        "본문\n## 참고문헌\n1. [DOI](https://doi.org/10.1000/test)\n- **Model Used**: models/test",
+    )
+    .unwrap();
+    // 본문, 출처, 감사 꼬리말 모두 있어야 합니다.
+    assert!(verify_existing(&full).is_ok());
+    // 마지막 단계가 빠진 페이지를 완료 처리할 수 없습니다.
+    assert!(verify_existing(&full[..3]).is_err());
+    // 자료가 없는 날도 명시적 결손 보고와 꼬리말이 있어야 합니다.
+    assert!(
+        verify_existing(
+            &blocks("본문\n## DEFICIT REPORT\n0/10건\n- **Model Used**: test").unwrap()
+        )
+        .is_ok()
+    );
+}

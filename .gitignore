@@ -19,13 +19,12 @@ loglist.txt
 inspect_notion.py
 
 # Artifacts
+/target/
+/issue list/**/*.pdf
 artifacts/
 
-# Governance docs in 01_Standard_Procedures are tracked; local-only worktrees/data/secrets are ignored
-/01_Standard_Procedures/*
-!/01_Standard_Procedures/00.Governance_Directive.md
-!/01_Standard_Procedures/00.Project_Protocol.md
-!/01_Standard_Procedures/00.SOP_Manual.md
+/.migration-baseline/
+/01_Standard_Procedures/
 
 # IDE
 .vscode/

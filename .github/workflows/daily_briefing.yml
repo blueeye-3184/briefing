@@ -1,13 +1,16 @@
-name: Daily Gemini-Notion Briefing (KST Optimized)
+name: Daily Gemini-Notion Briefing (Rust)
 
 on:
   pull_request:
-    branches:
-      - main
+    branches: [main]
   schedule:
-    # 매일 한국 시간(KST) 오전 08:17에 실행 (UTC 23:17)
     - cron: '17 23 * * *'
   workflow_dispatch:
+    inputs:
+      report_date:
+        description: '복구할 한국 날짜 (YYYY-MM-DD), 비우면 오늘'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -18,100 +21,80 @@ concurrency:
 
 jobs:
   test:
-    name: Unit Test & Verification Gate
+    name: Rust verification
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (node24)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 1
-
-      - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0 (node24)
-        with:
-          python-version: '3.13'
-
-      - name: Install dependencies
+      - name: Verify and build
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pytest
-
-      - name: Run Unit Tests
-        env:
-          BRIEFING_SKIP_JITTER: '1'
-        run: |
-          python -m pytest -q
-
-      - name: Check Git Diff Cleanliness
-        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+          cargo build --locked --release
           git diff --check
+      - name: Store tested executable
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: linux-briefing-${{ github.sha }}
+          overwrite: true
+          path: target/release/daily-briefing
+          if-no-files-found: error
+          retention-days: 2
 
   briefing:
-    name: Run Daily Briefing
+    name: Publish and verify Notion
     needs: test
     if: >-
       ${{ needs.test.result == 'success' &&
-          (
-            github.event_name == 'schedule' ||
-            (github.event_name == 'workflow_dispatch' &&
-             github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
-          ) }}
+          (github.event_name == 'schedule' ||
+           (github.event_name == 'workflow_dispatch' &&
+            github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) }}
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     concurrency:
       group: daily-briefing-production
       cancel-in-progress: false
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
     steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (node24)
-        with:
-          fetch-depth: 1
-
-      - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0 (node24)
-        with:
-          python-version: '3.13'
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Pre-flight Secret Validation
+      - name: Get tested executable
         env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "linux-briefing-$GITHUB_SHA" --dir bin
+          chmod +x bin/daily-briefing
+      - name: Publish requested briefing
+        env:
+          REPORT_DATE: ${{ inputs.report_date }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           PARENT_PAGE_ID: ${{ secrets.PARENT_PAGE_ID }}
-        run: |
-          MISSING=""
-          [ -z "$GEMINI_API_KEY" ] && MISSING="${MISSING} GEMINI_API_KEY"
-          [ -z "$NOTION_TOKEN" ] && MISSING="${MISSING} NOTION_TOKEN"
-          [ -z "$PARENT_PAGE_ID" ] && MISSING="${MISSING} PARENT_PAGE_ID"
-          if [ -n "$MISSING" ]; then
-            echo "::error::Required secrets are missing:${MISSING}"
-            exit 1
-          fi
-
-      - name: Run Daily Briefing
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
-          PARENT_PAGE_ID: ${{ secrets.PARENT_PAGE_ID }}
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           OPENALEX_MAILTO: ${{ secrets.OPENALEX_MAILTO || 'blueeye.research@gmail.com' }}
           OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
         run: |
-          python briefing_auto.py
-
-      - name: Upload Run Artifacts
+          if [[ -n "$REPORT_DATE" ]]; then
+            bin/daily-briefing run "$REPORT_DATE"
+          else
+            bin/daily-briefing run
+          fi
+      - name: Record final result
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1 (node24)
+        run: |
+          if [[ -s artifacts/manifest.json ]]; then
+            jq -r '[.run.topic, .run.status, .academic_search.status, .notion.status, (.failure.stage // "")] | join(" · ")' artifacts/manifest.json >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload run evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: briefing-run-artifacts-${{ github.run_id }}
+          name: briefing-run-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             artifacts/run.log
             artifacts/manifest.json
-            artifacts/*.png
           if-no-files-found: warn

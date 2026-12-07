@@ -1,3 +1,2 @@
 #!/bin/sh
-python scripts/verify_pre_push.py
-exit $?
+exec cargo run --quiet --locked -- pre-push
