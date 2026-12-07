@@ -1,0 +1,50 @@
+// 내부 후보 검증 함수를 외부 요청 없이 검사합니다.
+use super::*;
+// 유효한 OA 자료의 최소 레코드입니다.
+fn sample() -> Value {
+    // 실제 서비스에서 읽는 필드만 채웁니다.
+    json!({"title":"BIM","doi":"https://doi.org/10.0000/test","primary_location":{"source":{"type":"journal","display_name":"Journal"}},"best_oa_location":{"is_oa":true,"version":"acceptedVersion","license":"cc-by","pdf_url":"https://example.org/paper"},"abstract_inverted_index":{"검증":[1],"초록":[0]}})
+}
+// 참조 계약의 조건 하나라도 빠지면 후보에서 제외합니다.
+#[test]
+fn strict_metadata() {
+    // 역색인에서 단어 순서를 복원합니다.
+    assert_eq!(candidate(&sample(), false).unwrap().summary, "초록 검증");
+    // 각 조건을 독립적으로 위반해 필터를 검증합니다.
+    for (field, val) in [
+        ("/doi", json!("")),
+        ("/title", Value::Null),
+        ("/best_oa_location/license", json!("closed")),
+        ("/best_oa_location/is_oa", json!(false)),
+        ("/best_oa_location/pdf_url", json!("")),
+        ("/abstract_inverted_index", json!({})),
+        ("/best_oa_location/version", json!("submittedVersion")),
+    ] {
+        // 매번 정상 레코드에서 시작합니다.
+        let mut input = sample();
+        // 대상 필드만 변경합니다.
+        *input.pointer_mut(field).unwrap() = val;
+        // 엄격한 판정에서 거부되어야 합니다.
+        assert!(candidate(&input, false).is_none(), "{field}");
+    }
+    // 철회 자료도 제외합니다.
+    let mut revoked = sample();
+    // 수요일 정책도 철회 자료는 받을 수 없습니다.
+    revoked["is_retracted"] = json!(true);
+    // 실제 필터 결과를 확인합니다.
+    assert!(candidate(&revoked, true).is_none());
+}
+// 수요일 기술자료는 저널 제한을 완화합니다.
+#[test]
+fn wednesday_material() {
+    // 주중 일반 모드와 동일한 입력을 사용합니다.
+    let mut paper = sample();
+    // 컨퍼런스 자료로 변경합니다.
+    paper["primary_location"]["source"]["type"] = json!("conference");
+    // 평일에는 거부됩니다.
+    assert!(candidate(&paper, false).is_none());
+    // 수요일에는 후보로 허용합니다.
+    assert!(candidate(&paper, true).is_some());
+    // HTML·폭·공백 차이가 제목 불일치를 만들지 않아야 합니다.
+    assert_eq!(normalized("  ＢIM &amp;   OA "), normalized("bim & OA"));
+}

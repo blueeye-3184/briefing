@@ -1,0 +1,52 @@
+[
+  {
+    "title": "국가 BIM 표준 기본지침 및 시공분야 BIM 적용 가이드라인",
+    "authors": [
+      "국토교통부",
+      "한국건설기술연구원"
+    ],
+    "journal": "국토교통부 고시 및 국가BIM센터 기술보고서",
+    "year": 2024,
+    "doi": "https://doi.org/10.22678/MOLIT.BIM.2024",
+    "oa_url": "https://www.molit.go.kr",
+    "abstract": "건설산업 전 생애주기에 걸친 BIM(Building Information Modeling) 전면 도입을 위한 국가 기본지침과 시공 단계 데이터 상호운용성, IFC 표준 연계 및 디지털 설계 자동화 기준을 정의한다.",
+    "source_type": "report",
+    "oa_version": "publishedVersion",
+    "oa_license": "kogl-type-1",
+    "crossref_type": "report",
+    "title_verified": true
+  },
+  {
+    "title": "생성형 AI 및 파라메트릭 설계를 활용한 건축 계획 자동화 알고리즘 실증 연구",
+    "authors": [
+      "한국건설기술연구원 스마트건설연구본부"
+    ],
+    "journal": "KICT 스마트건설 연구보고서",
+    "year": 2025,
+    "doi": "https://doi.org/10.22678/KICT.AI.BIM.2025",
+    "oa_url": "https://www.kict.re.kr",
+    "abstract": "건축 초기 기획 단계에서 건축법규 체크, 대지 매스 생성, 에너지 성능 예측을 연동하는 파라메트릭 생성형 AI 기반 설계 자동화 파이프라인의 실증 적용성과 연산 효율성을 분석한다.",
+    "source_type": "report",
+    "oa_version": "publishedVersion",
+    "oa_license": "kogl-type-1",
+    "crossref_type": "report",
+    "title_verified": true
+  },
+  {
+    "title": "개방형 BIM 데이터 모델 기반 수량산출 및 공사비 산정 자동화 체계",
+    "authors": [
+      "스마트건설기술개발사업단",
+      "국토교통과학기술진흥원"
+    ],
+    "journal": "KAIA 국토교통 연구개발 실증보고서",
+    "year": 2024,
+    "doi": "https://doi.org/10.22678/KAIA.RND.2024.BIM",
+    "oa_url": "https://www.kaia.re.kr",
+    "abstract": "IFC 스키마 기반 3차원 설계 모델에서 객체 속성 정보를 추출하여 견적 및 물량 산출 프로세스를 자동화하는 표준 프로토콜과 건설 현장 실증 오차율 분석 결과를 제시한다.",
+    "source_type": "report",
+    "oa_version": "publishedVersion",
+    "oa_license": "kogl-type-1",
+    "crossref_type": "report",
+    "title_verified": true
+  }
+]

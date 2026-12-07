@@ -1,0 +1,281 @@
+// 모델과 연결하지 않고 폴백·축약·실행 기록을 검증합니다.
+#[cfg(test)]
+#[path = "../tests/regression/gemini.rs"]
+mod regression;
+// Gemini 호출 시 남은 전체 생성 시간을 계산합니다.
+use std::time::{Duration, Instant};
+// JSON 요청과 응답에 공통 타입을 사용합니다.
+use serde_json::{Value, json};
+// 호출별 오류와 결과를 추적합니다.
+use crate::{academic::Paper, audit::Audit};
+// 재사용 가능한 HTTP 연결입니다.
+use reqwest::blocking::Client;
+
+// 기존 서비스의 모델 우선순위를 유지합니다.
+const MODELS: [&str; 5] = [
+    "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-3.6-flash",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+];
+// 요청 간 예산을 공유하면서 생성과 축약을 수행합니다.
+pub fn generate(
+    client: &Client,
+    key: &str,
+    date: &crate::schedule::ReportDate,
+    papers: &[Paper],
+    degraded: bool,
+    audit: &mut Audit,
+) -> anyhow::Result<String> {
+    // 실제 서비스와 모의 검증이 동일한 모델 선택·축약 규칙을 사용합니다.
+    generate_with(
+        date,
+        papers,
+        degraded,
+        audit,
+        |model, prompt, deadline, a| call(client, key, model, prompt, deadline, a),
+    )
+}
+// 호출 수단만 주입해 운영 시간 한도와 오류 처리를 독립적으로 검증합니다.
+fn generate_with(
+    date: &crate::schedule::ReportDate,
+    papers: &[Paper],
+    degraded: bool,
+    audit: &mut Audit,
+    mut request: impl FnMut(&str, &str, Instant, &Audit) -> Result<String, &'static str>,
+) -> anyhow::Result<String> {
+    // 원본 프롬프트의 요일·자료 결손 정책을 불러옵니다.
+    let templates: Value = serde_json::from_str(include_str!("../resources/gemini-prompts.json"))?;
+    // 수요일에는 학술 논문 외의 기술자료도 포함합니다.
+    let wed = date.day().0 == "수요일";
+    // 자료 배열을 운영 템플릿에 적용합니다.
+    let prompt = prompt(&templates, date.day().1, papers, degraded, wed);
+    // 운영 작업 시간 중 게시를 위한 시간을 별도로 남깁니다.
+    let deadline = Instant::now() + Duration::from_secs(600);
+    // 일시적 실패만 다음 모델로 넘깁니다.
+    for model in MODELS {
+        // 원문 생성은 첫 번째 단계입니다.
+        let mut contents = prompt.clone();
+        // 허용된 축약 횟수는 한 번입니다.
+        for kind in ["FULL", "CONDENSE"] {
+            // 시작 시각을 기록해 강제 종료 시에도 마지막 시도를 식별합니다.
+            let started = Instant::now();
+            // 요청이 끝나기 전부터 진행 중인 시도가 보입니다.
+            let rows = audit.data["gemini_attempts"].as_array_mut().unwrap();
+            // 기존 필드에 시도 시작 시각을 추가합니다.
+            rows.push(json!({"model":format!("models/{model}"),"attempt_type":kind,"outcome":"RUNNING","char_count":null,"elapsed_seconds":0,"started_at":crate::audit::now()}));
+            // 시도 위치는 배열 재할당 뒤에도 안전합니다.
+            let index = rows.len() - 1;
+            // 외부 호출 전에 시도 정보를 저장합니다.
+            audit.save()?;
+            // 원문과 축약 각각에서 토큰 수와 응답을 확인합니다.
+            let result = request(model, &contents, deadline, audit);
+            // 완료된 요청의 실제 소요 시간을 기록합니다.
+            let row = &mut audit.data["gemini_attempts"][index];
+            // 경과 시간에는 토큰 확인도 포함합니다.
+            row["elapsed_seconds"] = json!(started.elapsed().as_secs_f64());
+            // 실패, 길이 초과, 성공을 각각 처리합니다.
+            match result {
+                // 비어 있지 않은 본문을 받았습니다.
+                Ok(text) => {
+                    // 한글을 바이트 대신 글자 수로 계산합니다.
+                    let count = text.trim().chars().count();
+                    // 지표로 원래 글자 수를 남깁니다.
+                    row["char_count"] = json!(count);
+                    // 짧은 유효 응답도 게시할 수 있습니다.
+                    if count <= 11000 {
+                        // 모델 성공을 기록합니다.
+                        row["outcome"] = json!("SUCCESS");
+                        // 생성 결과를 저장합니다.
+                        audit.save()?;
+                        // 검증된 출처는 모델 생성 뒤에 직접 결합합니다.
+                        return Ok(format!(
+                            "{}{}\n\n---\n**🛡️ Governance Verification Matrix**\n- **Protocol**: IRD-DP v6.2\n- **Peer-Review Status**: {} / 10\n- **Model Used**: models/{model}\n- **Timestamp**: {}\n- **Audit Trail**: [View Public Logs](https://github.com/blueeye-3184/briefing/blob/main/docs/history/04.Data_Collection_Log.md)",
+                            text.trim(),
+                            references(&templates, papers, wed),
+                            papers.len(),
+                            crate::audit::now()
+                        ));
+                    }
+                    // 축약 필요성을 기록합니다.
+                    row["outcome"] = json!("OUTPUT_TOO_LONG");
+                    // 실패 시도도 파일에 보존합니다.
+                    audit.save()?;
+                    // 두 번째 초과 결과는 다음 모델로 보내지 않습니다.
+                    anyhow::ensure!(kind == "FULL", "축약 후 본문이 11,000자를 초과했습니다");
+                    // 인용과 수치를 보존하도록 축약 지시를 만듭니다.
+                    contents = templates["condense"]
+                        .as_str()
+                        .unwrap()
+                        .replace("{body}", text.trim());
+                }
+                // 요청 오류는 기밀 응답을 포함하지 않는 코드로 처리합니다.
+                Err(code) => {
+                    // 로그에는 정해진 분류만 기록합니다.
+                    row["outcome"] = json!(code);
+                    // 다음 모델 전환 전에 실패 상태를 저장합니다.
+                    audit.save()?;
+                    // 일시적 오류 또는 미지원 모델만 대체할 수 있습니다.
+                    anyhow::ensure!(
+                        matches!(code, "UNAVAILABLE" | "RATE_LIMITED" | "TIMEOUT")
+                            && Instant::now() < deadline,
+                        "Gemini {model} {code}"
+                    );
+                    // 축약 루프를 벗어나 다음 모델로 전환합니다.
+                    break;
+                }
+            }
+        }
+    }
+    // 모든 모델이 실패하면 게시 단계로 넘어가지 않습니다.
+    anyhow::bail!("Gemini 모델 시도 소진")
+}
+// 토큰 확인과 본문 생성에 각각 남은 예산을 적용합니다.
+fn call(
+    client: &Client,
+    key: &str,
+    model: &str,
+    prompt: &str,
+    deadline: Instant,
+    audit: &Audit,
+) -> Result<String, &'static str> {
+    // 입력 본문은 두 API가 공유하는 형식입니다.
+    let mut payload = json!({"contents":[{"parts":[{"text":prompt}]}]});
+    // 토큰 제한을 먼저 확인합니다.
+    for method in ["countTokens", "generateContent"] {
+        // 매 요청 직전에 남은 시간을 다시 계산합니다.
+        let time = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(if method == "countTokens" {
+                20
+            } else {
+                150
+            }));
+        // 전체 예산을 소진하면 새 호출을 시작하지 않습니다.
+        if time.is_zero() {
+            return Err("TIMEOUT");
+        }
+        // 본문 생성 단계에만 생성 옵션을 넣습니다.
+        if method == "generateContent" {
+            payload["generationConfig"] = json!({"temperature":0.2,"maxOutputTokens":12000});
+        }
+        // 요청을 보내기 직전에 메서드와 모델을 남깁니다.
+        audit
+            .log(&format!("{model} {method} 시작"))
+            .map_err(|_| "LOG_ERROR")?;
+        // API 키를 URL과 로그에 노출하지 않습니다.
+        let res = client
+            .post(format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/{model}:{method}"
+            ))
+            .header("x-goog-api-key", key)
+            .timeout(time)
+            .json(&payload)
+            .send()
+            .map_err(|e| {
+                if e.is_timeout() {
+                    "TIMEOUT"
+                } else {
+                    "UNAVAILABLE"
+                }
+            })?;
+        // 비밀 응답 본문 대신 상태 코드만 기록합니다.
+        audit
+            .log(&format!("{model} {method} 응답 {}", res.status().as_u16()))
+            .map_err(|_| "LOG_ERROR")?;
+        // 상태에 따라 재시도 가능 여부를 결정합니다.
+        match res.status().as_u16() {
+            200 => {}
+            404 | 500..=599 => return Err("UNAVAILABLE"),
+            429 => return Err("RATE_LIMITED"),
+            408 => return Err("TIMEOUT"),
+            _ => return Err("INVALID_RESPONSE"),
+        }
+        // JSON 형식이 깨진 응답을 제외합니다.
+        let body: Value = res.json().map_err(|_| "INVALID_RESPONSE")?;
+        // 토큰 확인 결과가 있으면 다음 단계로 진행합니다.
+        if method == "countTokens" {
+            // 기존 입력 상한을 강제합니다.
+            if body["totalTokens"].as_u64().ok_or("INVALID_RESPONSE")? > 120000 {
+                return Err("INPUT_TOO_LONG");
+            }
+        } else {
+            // 응답에 포함된 사고 과정은 보고서 본문에서 제외합니다.
+            let text = body
+                .pointer("/candidates/0/content/parts")
+                .and_then(Value::as_array)
+                .ok_or("INVALID_RESPONSE")?
+                .iter()
+                .filter(|p| p["thought"] != true)
+                .filter_map(|p| p["text"].as_str())
+                .collect::<String>();
+            // 빈 결과를 성공 처리하지 않습니다.
+            if text.trim().is_empty() {
+                return Err("INVALID_RESPONSE");
+            }
+            // 작성된 본문을 호출자에게 반환합니다.
+            return Ok(text);
+        }
+    }
+    // 두 단계 중 생성 결과가 반환되어야 정상입니다.
+    Err("INVALID_RESPONSE")
+}
+// 운영 설정에서 자료 수·주제·초록만 채웁니다.
+fn prompt(templates: &Value, topic: &str, papers: &[Paper], degraded: bool, wed: bool) -> String {
+    // 성공, 부분 성공, 자료 결손에 맞는 템플릿입니다.
+    let key = match (papers.is_empty(), degraded, wed) {
+        (true, true, _) => "empty_degraded",
+        (true, false, _) => "empty",
+        (_, _, true) => "wednesday",
+        _ => "journal",
+    };
+    // 표시에 사용할 근거 명칭입니다.
+    let noun = if wed { "자료" } else { "논문" };
+    // 참고문헌 번호에 대응하는 검증된 초록 목록입니다.
+    let evidence=papers.iter().enumerate().map(|(i,p)|format!("[{noun} {}]\n- 명칭: {}\n- 저자/기관: {}\n- 출처: {} {}\n- 초록/개요(Abstract): {}\n",i+1,p.title,p.authors.join(", "),p.journal,p.year.map(|n|n.to_string()).unwrap_or_default(),p.summary)).collect::<Vec<_>>().join("\n");
+    // 검색의 품질 상태를 서론에 반영합니다.
+    let notice = format!(
+        "적격 {noun} {}/10건, 검색 품질 저하 {degraded}. 부족분과 근거의 한계를 표시하십시오.",
+        papers.len()
+    );
+    // 자료를 마지막에 넣어 초록 속 자리표시자가 치환되지 않게 합니다.
+    templates[key]
+        .as_str()
+        .unwrap()
+        .replace("{topic}", topic)
+        .replace("{notice}", &notice)
+        .replace("{evidence}", &evidence)
+}
+// 검증된 자료만 서지 목록으로 출력합니다.
+fn references(templates: &Value, papers: &[Paper], wed: bool) -> String {
+    // 적격 자료가 없는 경우 기존 결손 문구를 사용합니다.
+    if papers.is_empty() {
+        return templates["references_empty"].as_str().unwrap().into();
+    }
+    // 요일에 따라 공개 기술자료와 피어리뷰 논문을 구분합니다.
+    let mut lines = vec![
+        templates[if wed {
+            "references_wednesday"
+        } else {
+            "references_journal"
+        }]
+        .as_str()
+        .unwrap()
+        .to_string(),
+    ];
+    // 목표 미달은 실제 채택 수를 명시합니다.
+    if papers.len() < 10 {
+        lines.push(format!(
+            "> ⚠️ 자료 결손: 10편 중 {}편만 적격 판정을 받았습니다.",
+            papers.len()
+        ));
+    }
+    // 본문 인용 번호와 같은 순서로 서지정보를 만듭니다.
+    for (i, p) in papers.iter().enumerate() {
+        // 메타데이터로 DOI와 공개 전문 링크를 직접 조립합니다.
+        lines.push(format!("{}. **{}** — {}; {} {}; DOI: [{}]({}); [무료 전문 열람 (Open Access)]({}); license={}; version={}.",i+1,p.title,p.authors.join(", "),p.journal,p.year.map(|y|y.to_string()).unwrap_or_default(),p.doi,p.doi,p.oa_url,p.oa_license,p.oa_version));
+    }
+    // Notion에 각 문헌이 별도 항목으로 표시됩니다.
+    lines.join("\n")
+}

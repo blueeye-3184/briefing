@@ -1,0 +1,217 @@
+// 동일한 HTTP 클라이언트를 자료 검색과 외부 서비스에 재사용합니다.
+use reqwest::blocking::Client;
+// 운영 상태를 JSON으로 보존합니다.
+use serde_json::json;
+// 페이지 ID는 해시 형태로만 기록합니다.
+use sha2::{Digest, Sha256};
+// 오류에 안전한 단계 정보를 붙입니다.
+use anyhow::{Context, Result, ensure};
+// 날짜와 게시·감사 모듈을 연결합니다.
+use crate::{audit::Audit, notion::Publisher, schedule::ReportDate};
+
+// 공백만 있는 필수 설정도 누락으로 처리합니다.
+fn setting(name: &str) -> Result<String> {
+    // 실제 비밀 값은 오류 메시지에 포함하지 않습니다.
+    std::env::var(name)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .with_context(|| format!("필수 설정 누락 {name}"))
+}
+// 조회와 게시가 동일한 연결 설정을 사용합니다.
+fn http() -> Result<Client> {
+    // HTTPS 연결 수립과 응답 대기에 상한을 둡니다.
+    Ok(Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("DailyBriefing/10")
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?)
+}
+// Notion 조회 전용 명령도 동일한 게시 위치를 사용합니다.
+fn publisher(client: &Client) -> Result<Publisher<'_>> {
+    // 키와 부모 페이지의 설정 여부를 확인합니다.
+    Ok(Publisher {
+        client,
+        key: setting("NOTION_TOKEN")?,
+        parent: setting("PARENT_PAGE_ID")?,
+    })
+}
+// 로컬 점검용 페이지 트리를 읽습니다.
+pub fn tree() -> Result<()> {
+    // 인증은 기존 Notion 설정을 사용합니다.
+    let client = http()?;
+    // 오류에는 비공개 페이지 URL이 남지 않게 합니다.
+    publisher(&client)?
+        .tree()
+        .map_err(|_| anyhow::anyhow!("Notion 트리 조회 실패"))
+}
+// 날짜별 기존 게시본 상태를 읽습니다.
+pub fn inspect(date: &ReportDate) -> Result<()> {
+    // 읽기 전용 조회에 Gemini 키는 필요하지 않습니다.
+    let client = http()?;
+    // 조회 오류에는 토큰이나 비공개 URL을 노출하지 않습니다.
+    let page = publisher(&client)?
+        .lookup(date)
+        .map_err(|_| anyhow::anyhow!("Notion 페이지 또는 본문 확인 실패"))?;
+    // 페이지 ID 없이 상태만 표시합니다.
+    println!(
+        "{} {}",
+        date.title(),
+        if page.is_some() {
+            "PUBLISHED_TEXT"
+        } else {
+            "NOT_FOUND"
+        }
+    );
+    // 성공 상태를 반환합니다.
+    Ok(())
+}
+// 실행 결과를 반드시 manifest의 최종 상태에 반영합니다.
+pub fn execute(date: &ReportDate, preview: bool) -> Result<()> {
+    // 외부 호출 전에 실행 기록을 초기화합니다.
+    let mut audit = Audit::new(date)?;
+    // 네트워크와 설정 검증을 포함한 파이프라인 결과를 수집합니다.
+    let result = pipeline(date, preview, &mut audit);
+    // 오류 시에도 완료 시각을 남깁니다.
+    audit.data["run"]["finished_at"] = json!(crate::audit::now());
+    // 비밀 URL을 포함할 수 있는 원시 오류를 로그에 출력하지 않습니다.
+    let status = match &result {
+        Ok(status) => *status,
+        Err(_) => "FAILED",
+    };
+    // 종료 결과를 Actions 산출물로 저장합니다.
+    audit.data["run"]["status"] = json!(status);
+    // 실패 단계는 작업 요약에 바로 표시됩니다.
+    if let Err(error) = &result {
+        // HTTP 오류는 상태 코드와 분류만 공개하고 비공개 페이지 URL을 숨깁니다.
+        let safe = if let Some(http) = error.downcast_ref::<reqwest::Error>() {
+            format!(
+                "HTTP status={:?}, timeout={}",
+                http.status(),
+                http.is_timeout()
+            )
+        } else {
+            crate::audit::redact(&error.to_string())
+        };
+        // 검색어·본문·비밀 값이 아닌 운영 진단만 기록합니다.
+        audit.log(&format!("ERROR {safe}"))?;
+        // 강제 종료와 애플리케이션 오류를 구분할 수 있습니다.
+        audit.data["failure"] =
+            json!({"stage":audit.stage,"error_type":"StageError","safe_message":safe});
+    }
+    // 성공과 실패 모두 기록을 확정합니다.
+    audit.save()?;
+    // 사람이 읽을 수 있는 최종 한 줄입니다.
+    audit.log(status)?;
+    // Slack 설정이 있으면 운영 결과만 알립니다.
+    if !preview
+        && let Ok(hook) = setting("SLACK_WEBHOOK_URL")
+        && let Ok(client) = http()
+    {
+        // 알림 실패가 이미 게시된 페이지 재생성을 유발하지 않게 합니다.
+        let _ = client
+            .post(hook)
+            .timeout(std::time::Duration::from_secs(10))
+            .json(&json!({"text":format!("{} · {status}",date.title())}))
+            .send();
+    }
+    // Notion 내부 주소 등은 오류 출력에서 제외합니다.
+    result
+        .map(|_| ())
+        .map_err(|_| anyhow::anyhow!("{} 단계 실패, artifacts/run.log 확인", audit.stage))
+}
+// 단계별 처리를 수행하고 최종 상태만 반환합니다.
+fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'static str> {
+    // Gemini와 자료 수집에 필요한 연결을 준비합니다.
+    let client = http()?;
+    // 운영에만 게시 인증을 요구합니다.
+    let notion = if preview {
+        None
+    } else {
+        Some(publisher(&client)?)
+    };
+    // 실제 발행 전에 완료된 게시본을 검사합니다.
+    if let Some(n) = &notion {
+        // 외부 요청 직전 단계가 기록됩니다.
+        audit.stage = "NOTION_CHECK";
+        // 시작 시각을 남겨 시간 초과 위치를 식별합니다.
+        audit.log("중복·부분 게시 확인")?;
+        // 재실행에서 완료된 페이지가 있으면 API 사용을 생략합니다.
+        if let Some(id) = n.lookup(date)? {
+            record_page(audit, &id);
+            return Ok("PUBLISHED_TEXT");
+        }
+    }
+    // 생성 키는 외부 검색을 시작하기 전에 검증합니다.
+    let key = setting("GEMINI_API_KEY")?;
+    // 검색 단계로 상태를 이동합니다.
+    audit.stage = "ACADEMIC_SEARCH";
+    // 시작 시각을 기록합니다.
+    audit.log("학술 검색 시작")?;
+    // 수요일의 공개 기술자료 조건을 적용합니다.
+    let wed = date.day().0 == "수요일";
+    // OpenAlex와 Crossref 교차 검증을 수행합니다.
+    let (mut papers, mut metrics, mut degraded) =
+        crate::academic::search(&client, date.day().2, wed);
+    // 공급자 실패와 진짜 검색 결과 0건을 분리합니다.
+    let unavailable = matches!(
+        metrics["status"].as_str(),
+        Some("OPENALEX_RATE_LIMITED" | "PROVIDER_UNAVAILABLE")
+    );
+    // 운영 정책에서 지정한 수요일 대체 자료를 사용합니다.
+    if papers.is_empty() && wed && unavailable {
+        // 기존 대체 목록의 서지정보를 그대로 복원합니다.
+        papers = serde_json::from_str(include_str!("../resources/wednesday-materials.json"))?;
+        // 대체 자료 사용을 표시합니다.
+        degraded = true;
+        // 게시되는 실제 자료 수를 기록합니다.
+        metrics["eligible_paper_count"] = json!(papers.len());
+        // 운영자에게 대체 경로 진입을 알립니다.
+        audit.log("수요일 지정 자료 적용")?;
+    }
+    // 자료 수집 결과를 생성 전에 저장합니다.
+    audit.data["academic_search"] = metrics;
+    // 실패해도 검색 지표가 산출물에 남습니다.
+    audit.save()?;
+    // 장애 상태의 빈 결과는 정상 브리핑으로 게시할 수 없습니다.
+    ensure!(
+        !papers.is_empty()
+            || (!unavailable
+                && audit.data["academic_search"]["status"] != "PROVIDER_INVALID_RESPONSE"),
+        "학술 DB 검증 실패"
+    );
+    // 생성 단계로 이동합니다.
+    audit.stage = "GEMINI_GENERATION";
+    // 본문·출처를 합친 검증 대상 텍스트를 받습니다.
+    let content = crate::gemini::generate(&client, &key, date, &papers, degraded, audit)?;
+    // 보고서 길이와 공급자 품질 상태를 기록합니다.
+    audit.data["report"] = json!({"body_length":content.chars().count(),"quality_state":if degraded{"DEGRADED"}else{"NORMAL"}});
+    // 게시 변환 전에 생성 완료를 기록합니다.
+    audit.save()?;
+    // Notion 전송 전 상한과 본문 구조를 확인합니다.
+    let blocks = crate::notion::blocks(&content)?;
+    // 게시가 꺼진 검증 실행이면 결과만 저장합니다.
+    let Some(n) = notion else {
+        std::fs::write("artifacts/preview.md", content)?;
+        return Ok("PREVIEW");
+    };
+    // 게시 단계 시작을 명시합니다.
+    audit.stage = "NOTION_PUBLISH";
+    // 쓰기 요청 전 로그를 기록합니다.
+    audit.log("게시 및 본문 재조회 시작")?;
+    // 블록 재조회까지 통과해야 게시 완료입니다.
+    let id = n.publish(date, &blocks)?;
+    // 내부 페이지 ID는 해시만 보관합니다.
+    record_page(audit, &id);
+    // 호출자가 종료 시각을 기록합니다.
+    Ok("PUBLISHED_TEXT")
+}
+// 실제 일일 보고서의 ID만 해싱합니다.
+fn record_page(audit: &mut Audit, id: &str) {
+    // 운영 계약의 게시 성공 상태입니다.
+    audit.data["notion"]["status"] = json!("PUBLISHED_TEXT");
+    // 원본 페이지 식별자는 로그에 남기지 않습니다.
+    audit.data["notion"]["page_id_hash"] =
+        json!(format!("{:x}", Sha256::digest(id.as_bytes()))[..12]);
+}
