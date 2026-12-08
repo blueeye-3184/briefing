@@ -1,5 +1,30 @@
 // 블록 렌더링 규약을 검사합니다.
 use super::*;
+
+#[test]
+fn readback_preserves_text_and_link_ranges_across_node_merges() {
+    let url = "https://example.org/paper";
+    let paragraph = |nodes| vec![block("paragraph", nodes)];
+    let linked = |s: &str| json!({"type":"text","text":{"content":s,"link":{"url":url}}});
+    let sent = paragraph(vec![
+        text("본문"),
+        text("\n"),
+        text("다음"),
+        linked("출처"),
+        linked("1"),
+    ]);
+    let read = paragraph(vec![text("본문\n다음"), linked("출처1")]);
+    verify_readback(&sent, &read).unwrap();
+    for (actual, field) in [
+        (paragraph(vec![text("본문다음"), linked("출처1")]), "텍스트"),
+        (paragraph(vec![text("본문\n다음출"), linked("처1")]), "링크"),
+        (paragraph(vec![text("본문\n다음출처1")]), "링크"),
+        (vec![block("heading_1", vec![text("제목")])], "종류"),
+    ] {
+        let message = verify_readback(&sent, &actual).unwrap_err().to_string();
+        assert!(message.contains("1번") && message.contains(field));
+    }
+}
 // 기존 운영 코드가 생성한 블록 JSON과 글자 단위로 대조합니다.
 #[test]
 fn python_parity() {
