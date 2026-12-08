@@ -283,6 +283,13 @@ impl Publisher<'_> {
     }
     // 같은 날짜가 이미 있는지 실제 부모 계층에서 점검합니다.
     pub fn lookup(&self, date: &crate::schedule::ReportDate) -> Result<Option<String>> {
+        Ok(self.inspect(date)?.map(|(id, _)| id))
+    }
+
+    pub fn inspect(
+        &self,
+        date: &crate::schedule::ReportDate,
+    ) -> Result<Option<(String, Vec<Value>)>> {
         // 설정된 프로젝트 페이지에서 시작합니다.
         let mut id = self.parent.clone();
         // 기존 월·주·일 계층을 차례로 찾습니다.
@@ -299,12 +306,13 @@ impl Publisher<'_> {
         // 참고문헌 머리글과 감사 기록 사이에 실제 출처가 있는지 검사합니다.
         verify_existing(&children)?;
         // 기존 게시 완료 페이지 ID를 반환합니다.
-        Ok(Some(id))
+        Ok(Some((id, children)))
     }
     // 작성 직전 중복 검사와 작성 후 본문 검증을 수행합니다.
     pub fn publish(&self, date: &crate::schedule::ReportDate, blocks: &[Value]) -> Result<String> {
         // 재실행이라면 이미 완료된 게시본을 사용합니다.
-        if let Some(id) = self.lookup(date)? {
+        if let Some((id, actual)) = self.inspect(date)? {
+            verify_readback(blocks, &actual)?;
             return Ok(id);
         }
         // 월·주 폴더는 필요한 경우에만 생성합니다.
@@ -321,34 +329,65 @@ impl Publisher<'_> {
         // 모든 블록을 실제로 다시 읽습니다.
         let actual = self.children(&id)?;
         // 누락된 블록이 있으면 성공 처리하지 않습니다.
-        ensure!(
-            actual.len() == blocks.len(),
-            "Notion 게시 후 블록 수 불일치"
-        );
-        // 종류와 텍스트·링크가 원래 본문과 같은지 검사합니다.
-        for (a, b) in actual.iter().zip(blocks) {
-            ensure!(signature(a) == signature(b), "Notion 본문 재조회 불일치");
-        }
+        verify_readback(blocks, &actual)?;
         // 검증한 보고서 자체의 ID입니다.
         Ok(id)
     }
+}
+
+// 전송 전과 사고 후 조회에서 동일하게 재계산할 수 있는 본문 검증값입니다.
+pub fn body_digest(blocks: &[Value]) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let content: Vec<_> = blocks.iter().map(signature).collect();
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&content)?)
+    ))
+}
+
+fn verify_readback(expected: &[Value], actual: &[Value]) -> Result<()> {
+    ensure!(
+        actual.len() == expected.len(),
+        "Notion 게시 후 블록 수 불일치 (기대 {}, 실제 {})",
+        expected.len(),
+        actual.len()
+    );
+    for (index, (before, after)) in expected.iter().zip(actual).enumerate() {
+        let (kind, parts) = signature(before);
+        let (actual_kind, actual_parts) = signature(after);
+        let number = index + 1;
+        ensure!(kind == actual_kind, "Notion {number}번 블록 종류 불일치");
+        if parts != actual_parts {
+            let content = |nodes: &[(String, Option<String>)]| {
+                nodes.iter().map(|(s, _)| s.as_str()).collect::<String>()
+            };
+            ensure!(
+                content(&parts) == content(&actual_parts),
+                "Notion {number}번 블록 텍스트 불일치"
+            );
+            anyhow::bail!("Notion {number}번 블록 링크 주소 또는 적용 범위 불일치");
+        }
+    }
+    Ok(())
 }
 // 공급자가 붙이는 필드를 제외하고 게시 내용을 비교합니다.
 fn signature(v: &Value) -> (String, Vec<(String, Option<String>)>) {
     // JSON 블록의 실제 형식을 읽습니다.
     let kind = v["type"].as_str().unwrap_or_default();
     // 문자열과 URL을 쌍으로 비교합니다.
-    let parts = v[kind]["rich_text"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|n| {
-            (
-                n["text"]["content"].as_str().unwrap_or_default().into(),
-                n["text"]["link"]["url"].as_str().map(String::from),
-            )
-        })
-        .collect();
+    let mut parts: Vec<(String, Option<String>)> = Vec::new();
+    for node in v[kind]["rich_text"].as_array().into_iter().flatten() {
+        let content = node["text"]["content"].as_str().unwrap_or_default();
+        let url = node["text"]["link"]["url"].as_str();
+        // Notion은 링크 대상이 같은 인접 텍스트를 한 조각으로 반환할 수 있습니다.
+        if let Some((previous, link)) = parts.last_mut()
+            && link.as_deref() == url
+        {
+            previous.push_str(content);
+        } else {
+            parts.push((content.into(), url.map(String::from)));
+        }
+    }
     // 블록 종류도 비교 대상입니다.
     (kind.into(), parts)
 }

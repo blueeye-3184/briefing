@@ -52,7 +52,7 @@ pub fn inspect(date: &ReportDate) -> Result<()> {
     let client = http()?;
     // 조회 오류에는 토큰이나 비공개 URL을 노출하지 않습니다.
     let page = publisher(&client)?
-        .lookup(date)
+        .inspect(date)
         .map_err(|_| anyhow::anyhow!("Notion 페이지 또는 본문 확인 실패"))?;
     // 페이지 ID 없이 상태만 표시합니다.
     println!(
@@ -64,6 +64,9 @@ pub fn inspect(date: &ReportDate) -> Result<()> {
             "NOT_FOUND"
         }
     );
+    if let Some((_, blocks)) = page {
+        println!("body_sha256={}", crate::notion::body_digest(&blocks)?);
+    }
     // 성공 상태를 반환합니다.
     Ok(())
 }
@@ -198,6 +201,9 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
     };
     // 게시 단계 시작을 명시합니다.
     audit.stage = "NOTION_PUBLISH";
+    audit.data["notion"]["expected_body_sha256"] = json!(crate::notion::body_digest(&blocks)?);
+    audit.data["notion"]["status"] = json!("VERIFY_PENDING");
+    audit.save()?;
     // 쓰기 요청 전 로그를 기록합니다.
     audit.log("게시 및 본문 재조회 시작")?;
     // 블록 재조회까지 통과해야 게시 완료입니다.
