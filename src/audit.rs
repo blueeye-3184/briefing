@@ -1,3 +1,4 @@
+mod review;
 // manifest와 실행 로그 파일을 기록합니다.
 use std::{fs, io::Write};
 // 기존 JSON 스키마를 유지합니다.

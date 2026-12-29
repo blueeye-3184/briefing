@@ -20,18 +20,25 @@ fn review_after_condensing_and_retry_before_publication() {
             json!([[1, final_code]]).to_string(),
         ]
         .into_iter();
-        let result = generate_with(&date, &papers[..1], false, &mut audit, |_, p, _, a| {
-            if a.stage == "SEMANTIC_REVIEW" {
-                assert!(p.contains("각 줄의 모든 연구 주장"));
-                assert!(!p.contains(&"가".repeat(20001)));
-                match a.data["gemini_attempts"].as_array().unwrap().len() {
-                    5 => return Err("UNAVAILABLE"),
-                    6 => return Ok("[]".into()),
-                    _ => {}
+        let result = generate_with(
+            &date,
+            &papers[..1],
+            false,
+            &mut audit,
+            Evidence::new(&papers[..1]),
+            |_, p, _, a| {
+                if a.stage == "SEMANTIC_REVIEW" {
+                    assert!(p.contains("각 줄의 모든 연구 주장"));
+                    assert!(!p.contains(&"가".repeat(20001)));
+                    match a.data["gemini_attempts"].as_array().unwrap().len() {
+                        5 => return Err("UNAVAILABLE"),
+                        6 => return Ok("[]".into()),
+                        _ => {}
+                    }
                 }
-            }
-            Ok(outputs.next().unwrap())
-        });
+                Ok(outputs.next().unwrap())
+            },
+        );
         assert!(outputs.next().is_none());
         assert_eq!(audit.data["gemini_attempts"][2]["outcome"], "REJECTED");
         let attempts = &audit.data["gemini_attempts"];
@@ -47,7 +54,14 @@ fn review_after_condensing_and_retry_before_publication() {
                 final_code == "PENDING"
             );
         }
-        for name in ["manifest.json", "run.log"] {
+        for name in [
+            "manifest.json",
+            "run.log",
+            "evidence.json",
+            "semantic_review.json",
+            "quantitative_review.json",
+            "verification_report.md",
+        ] {
             std::fs::remove_file(dir.join(name)).unwrap();
         }
         std::fs::remove_dir(dir).unwrap();
@@ -68,13 +82,20 @@ fn scenario(outputs: Vec<Result<String, &'static str>>) -> (bool, Value) {
     // 모의 응답을 순서대로 제공합니다.
     let mut responses = outputs.into_iter();
     // 테스트에서도 실제 폴백과 축약·기록 함수를 통과합니다.
-    let result = generate_with(&date, &[], false, &mut audit, |_, prompt, _, _| {
-        if prompt.starts_with("직전 결과는") {
-            assert!(prompt.contains(&"가".repeat(20001)));
-            assert!(!prompt.contains(&"나".repeat(20001)));
-        }
-        responses.next().expect("예상 외 추가 호출")
-    });
+    let result = generate_with(
+        &date,
+        &[],
+        false,
+        &mut audit,
+        Evidence::new(&[]),
+        |_, prompt, _, _| {
+            if prompt.starts_with("직전 결과는") {
+                assert!(prompt.contains(&"가".repeat(20001)));
+                assert!(!prompt.contains(&"나".repeat(20001)));
+            }
+            responses.next().expect("예상 외 추가 호출")
+        },
+    );
     // 응답을 모두 사용했는지 확인합니다.
     assert!(responses.next().is_none());
     // 디스크의 원자적 갱신 결과를 재조회합니다.
@@ -87,6 +108,16 @@ fn scenario(outputs: Vec<Result<String, &'static str>>) -> (bool, Value) {
     // 로그 파일도 해당 테스트 소유입니다.
     std::fs::remove_file(dir.join("run.log")).unwrap();
     // 빈 테스트 폴더를 정리합니다.
+    for name in [
+        "evidence.json",
+        "semantic_review.json",
+        "quantitative_review.json",
+        "verification_report.md",
+    ] {
+        if dir.join(name).exists() {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+    }
     std::fs::remove_dir(dir).unwrap();
     // 성공 여부와 각 호출의 유형·결과를 반환합니다.
     (result.is_ok(), stored["gemini_attempts"].clone())
@@ -207,4 +238,48 @@ fn require_completed_output() {
         );
     }
     assert!(check_finish(&json!({"candidates":[{}]})).is_err());
+}
+
+#[test]
+fn quantitative_failure_precedes_model_review() {
+    let mut papers: Vec<Paper> =
+        serde_json::from_str(include_str!("../../resources/wednesday-materials.json")).unwrap();
+    papers[0].summary = "Stored 1.8 tCO₂".into();
+    let dir = std::env::temp_dir().join(format!("quantitative-test-{}", std::process::id()));
+    let date = crate::schedule::ReportDate::parse("2026-12-02").unwrap();
+    let mut audit = Audit::in_dir(&date, &dir).unwrap();
+    let result = generate_with(
+        &date,
+        &papers[..1],
+        false,
+        &mut audit,
+        Evidence::new(&papers[..1]),
+        |_, _, _, a| {
+            assert_eq!(a.stage, "GEMINI_GENERATION");
+            Ok("1.8 t-C [자료 1]".into())
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(audit.data["verification"]["status"], "BLOCKED");
+    assert_eq!(
+        audit.data["verification_attempts"][0]["summary"]["status"],
+        "ERROR"
+    );
+    assert_eq!(audit.data["gemini_attempts"].as_array().unwrap().len(), 2);
+    assert!(
+        std::fs::read_to_string(dir.join("verification_report.md"))
+            .unwrap()
+            .contains("UNIT")
+    );
+    for name in [
+        "manifest.json",
+        "run.log",
+        "evidence.json",
+        "quantitative_review.json",
+        "semantic_review.json",
+        "verification_report.md",
+    ] {
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
 }

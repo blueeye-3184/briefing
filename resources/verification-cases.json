@@ -1,0 +1,107 @@
+[
+ [
+  "critical",
+  "UNIT",
+  "Wood stores 1.8 tCO₂ per tonne.",
+  "목재는 1.8 t-C를 저장한다.",
+  "목재는 톤당 1.8 tCO₂를 저장한다."
+ ],
+ [
+  "critical",
+  "VALUE",
+  "Average operational energy reduction was 84.7%.",
+  "운영 에너지가 평균 87.4% 감소했다.",
+  "운영 에너지가 평균 84.7% 감소했다."
+ ],
+ [
+  "critical",
+  "STATISTIC",
+  "Average operational energy reduction was 61.2%.",
+  "운영 에너지의 최대 감소율은 61.2%였다.",
+  "운영 에너지의 평균 감소율은 61.2%였다."
+ ],
+ [
+  "critical",
+  "BASE",
+  "Thermal resistance error was measured against manual calculation.",
+  "열저항은 법규 기준 대비 오차를 계산했다.",
+  "열저항 오차는 수작업 계산값 대비 산출했다."
+ ],
+ [
+  "critical",
+  "RANGE",
+  "GWP fell by 40–60%.",
+  "GWP는 40~80% 감소했다.",
+  "GWP는 40~60% 감소했다."
+ ],
+ [
+  "critical",
+  "PERCENTAGE_POINT",
+  "PPD dropped by 10.93 percentage points.",
+  "PPD는 10.93% 감소했다.",
+  "PPD는 10.93%p 감소했다."
+ ],
+ [
+  "critical",
+  "SAMPLE",
+  "The sample comprised 12 buildings.",
+  "연구 표본은 120개 건물이었다.",
+  "연구 표본은 12개 건물이었다."
+ ],
+ [
+  "general",
+  "MODEL",
+  "A simulation projected a decrease in rents under fixed assumptions.",
+  "실제 임대료 하락이 관측됐다.",
+  "고정 가정하에서 모의 결과 임대료 하락이 예측됐다."
+ ],
+ [
+  "general",
+  "METHOD",
+  "This critical narrative review summarises research on soil.",
+  "기존 토양 연구를 메타 분석했다.",
+  "기존 토양 연구를 비판적 서술형 문헌고찰로 종합했다."
+ ],
+ [
+  "general",
+  "CAUSE",
+  "Infiltration may contribute to elevated heat transfer.",
+  "열전달 상승은 침기에 기인한다.",
+  "침기가 열전달 상승에 기여했을 수 있다."
+ ],
+ [
+  "general",
+  "HVAC",
+  "With HVAC off, the observed heat transfer coefficient can be twice the estimate.",
+  "대류 열전달 계수는 추정치의 두 배까지 높아질 수 있다.",
+  "HVAC 비가동 시 대류 열전달 계수는 추정치의 두 배까지 높아질 수 있다."
+ ],
+ [
+  "general",
+  "CLIMATE",
+  "In cold climates temporary heating accounts for 52–60% of site energy.",
+  "임시 난방은 현장 에너지의 52~60%다.",
+  "한랭지에서 임시 난방은 현장 에너지의 52~60%다."
+ ],
+ [
+  "general",
+  "RATIO",
+  "JSON parse success was 37/39.",
+  "JSON 파싱 성공률은 99.87%다.",
+  "JSON 파싱 성공률은 약 94.87%다."
+ ],
+ [
+  "general",
+  "MASS",
+  "Sample mass was 1,000 kg.",
+  "시료 질량은 2 t 이다.",
+  "시료 질량은 1 t 이다."
+ ],
+ [
+  "general",
+  "ASSOCIATION",
+  "The correlation between age and income was positive.",
+  "연령과 소득의 인과관계를 입증했다.",
+  "연령과 소득 사이에 양의 상관관계가 있었다."
+ ]
+]

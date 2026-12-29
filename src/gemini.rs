@@ -1,4 +1,6 @@
 // 모델과 연결하지 않고 폴백·축약·실행 기록을 검증합니다.
+pub(crate) mod evaluation;
+pub(crate) mod gate;
 #[cfg(test)]
 #[path = "../tests/regression/gemini.rs"]
 mod regression;
@@ -10,6 +12,7 @@ use serde_json::{Value, json};
 // 호출별 오류와 결과를 추적합니다.
 use crate::{academic::Paper, audit::Audit};
 // 재사용 가능한 HTTP 연결입니다.
+use crate::verification::Evidence;
 use reqwest::blocking::Client;
 
 // 기존 서비스의 모델 우선순위를 유지합니다.
@@ -30,6 +33,7 @@ pub fn generate(
     papers: &[Paper],
     degraded: bool,
     audit: &mut Audit,
+    evidence: Evidence,
 ) -> anyhow::Result<String> {
     // 실제 서비스와 모의 검증이 동일한 모델 선택·축약 규칙을 사용합니다.
     generate_with(
@@ -37,6 +41,7 @@ pub fn generate(
         papers,
         degraded,
         audit,
+        evidence,
         |model, prompt, deadline, a| call(client, key, model, prompt, deadline, a),
     )
 }
@@ -46,6 +51,7 @@ fn generate_with(
     papers: &[Paper],
     degraded: bool,
     audit: &mut Audit,
+    evidence: Evidence,
     mut request: impl FnMut(&str, &str, Instant, &mut Audit) -> Result<String, &'static str>,
 ) -> anyhow::Result<String> {
     // 원본 프롬프트의 요일·자료 결손 정책을 불러옵니다.
@@ -55,6 +61,7 @@ fn generate_with(
     // 자료 배열을 운영 템플릿에 적용합니다.
     let mut prompt = prompt(&templates, date.day().1, papers, degraded, wed);
     if !papers.is_empty() {
+        prompt.push_str("\n표의 각 행에도 본문과 같은 인용 번호, 지표, 측정 조건과 비교 대상을 적으십시오. 소제목이나 문단 끝에만 인용하지 말고 수치가 있는 각 문장의 마침표 앞에 출처를 적으십시오. 서술형 문헌고찰과 메타 분석을 구분하고 가능성을 확정 원인으로 바꾸지 마십시오.");
         prompt.push_str("\n초록의 수치와 단위(%와 %p, t-C와 tCO₂), 분모, 평균·최댓값, 비교 기준, 표본과 연구 조건을 보존하십시오. 시뮬레이션을 관측으로, 상관관계를 인과로 단정하지 마십시오. 불확실한 결과는 생략하고 실무 제안은 명시하십시오.");
         let noun = if wed { "자료" } else { "논문" };
         prompt.push_str(&format!("\n각 연구 결과 바로 뒤에 [{noun} 1] 형식으로 실제 입력 번호를 붙이십시오. 복수 근거는 [{noun} 1, 2]처럼 표시하십시오. 초록에 없는 수치·쪽·표 번호를 만들지 말고 해석과 검증 대기 사항을 구분하십시오."));
@@ -64,8 +71,9 @@ fn generate_with(
     // 운영 작업 시간 중 게시를 위한 시간을 별도로 남깁니다.
     let deadline = Instant::now() + Duration::from_secs(600);
     // 일시적 실패만 다음 모델로 넘깁니다.
-    let mut rejected = false;
+    let mut gate = gate::Gate::new(papers, wed, audit, evidence)?;
     'models: for (model_index, &model) in MODELS.iter().enumerate() {
+        audit.stage = "GEMINI_GENERATION";
         // 원문 생성은 첫 번째 단계입니다.
         let mut contents = prompt.clone();
         // 첫 축약도 길면 같은 시간 예산 안에서 한 번 더 압축합니다.
@@ -98,39 +106,13 @@ fn generate_with(
                     if count <= MAX_BODY_CHARS {
                         // 모델 성공을 기록합니다.
                         row["outcome"] = json!("SUCCESS");
-                        let mut body = text.trim().to_owned();
-                        if papers.is_empty() {
-                            audit.data["semantic_review"] = json!({"status":"NO_SOURCES"});
-                        } else {
-                            audit.stage = "SEMANTIC_REVIEW";
-                            let verdict = semantic::review(
-                                &body,
-                                papers,
-                                &MODELS[model_index..],
-                                deadline,
-                                audit,
-                                &mut request,
-                            )?;
-                            if verdict["status"] == "REJECTED" {
-                                anyhow::ensure!(!rejected, "의미 대조에서 두 차례 불일치 감지");
-                                rejected = true;
-                                prompt.push_str("\n이전 검토에서 근거 불일치가 감지되었습니다. 초록에 직접 근거가 있는 결과로만 보수적으로 다시 작성하십시오.");
-                                anyhow::ensure!(
-                                    model != MODELS[MODELS.len() - 1],
-                                    "의미 대조 불일치 후 대체 모델 없음"
-                                );
-                                audit.stage = "GEMINI_GENERATION";
-                                continue 'models;
-                            }
-                            if verdict["status"] == "PENDING" {
-                                body = semantic::annotate(&body, &verdict);
-                                anyhow::ensure!(
-                                    body.chars().count() <= MAX_BODY_CHARS,
-                                    "검증 표시 후 본문 길이 초과"
-                                );
-                                println!("::warning::초록 대조 후 원문 검증 대기 항목이 있습니다");
-                            }
-                        }
+                        let Some(body) =
+                            gate.check(text.trim(), model_index, deadline, audit, &mut request)?
+                        else {
+                            prompt.push_str("\n이전 초안의 수치 또는 의미가 근거와 일치하지 않았습니다. 초록에 직접 근거가 있는 결과만 사용하고 비교 기준과 조건을 보존하십시오.");
+                            audit.stage = "GEMINI_GENERATION";
+                            continue 'models;
+                        };
                         // 생성 결과를 저장합니다.
                         audit.save()?;
                         // 검증된 출처는 모델 생성 뒤에 직접 결합합니다.

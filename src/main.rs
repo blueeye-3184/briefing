@@ -6,6 +6,12 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     // 운영 명령과 검증용 명령을 명시적으로 선택합니다.
     match args.as_slice() {
+        [cmd] if cmd == "review-benchmark" || cmd == "review-validation" => {
+            gemini::evaluation::run(cmd == "review-validation")?
+        }
+        [cmd, ..] if matches!(cmd.as_str(), "index-pdf" | "verify-draft" | "grade-draft") => {
+            verification::command::execute(&args)?
+        }
         [cmd, doi, url, sha] if cmd == "attach-reviewed" => {
             library::recovery::attach(doi, url, sha)?
         }
@@ -59,6 +65,7 @@ mod supplement;
 // 실행 상태와 단계별 로그를 기록합니다.
 mod audit;
 mod trace;
+mod verification;
 // 기존 Gemini 생성 공급자를 사용합니다.
 mod gemini;
 // Markdown 변환과 중복 없는 게시를 담당합니다.
