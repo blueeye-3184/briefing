@@ -6,6 +6,17 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     // 운영 명령과 검증용 명령을 명시적으로 선택합니다.
     match args.as_slice() {
+        [cmd, report, index, decisions] if cmd == "grade-draft" => {
+            let read = |path: &str| -> anyhow::Result<serde_json::Value> {
+                Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+            };
+            let graded = verification::quality::apply_manual(
+                read(report)?,
+                &read(index)?,
+                &read(decisions)?,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&graded)?);
+        }
         [cmd, doi, file] if cmd == "index-pdf" => {
             anyhow::ensure!(
                 std::fs::metadata(file)?.len() <= library::pdf::MAX as u64,
@@ -14,11 +25,25 @@ fn main() -> anyhow::Result<()> {
             let result = verification::pdf::inspect(doi, &std::fs::read(file)?);
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
-        [cmd, date, input, draft] if cmd == "verify-draft" => {
+        [cmd, date, input, draft, extra @ ..] if cmd == "verify-draft" && extra.len() <= 1 => {
             let date = schedule::ReportDate::parse(date)?;
             let papers: Vec<academic::Paper> = serde_json::from_slice(&std::fs::read(input)?)?;
             let body = std::fs::read_to_string(draft)?;
-            let evidence = verification::Evidence::new(&papers);
+            let evidence = if let Some(path) = extra.first() {
+                let pdf: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(path)?)?;
+                let records = papers
+                    .iter()
+                    .map(|p| {
+                        pdf.iter()
+                            .find(|r| r["doi"] == p.doi)
+                            .cloned()
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                verification::Evidence::with_pdf(&papers, records)
+            } else {
+                verification::Evidence::new(&papers)
+            };
             println!(
                 "{}",
                 serde_json::to_string_pretty(&verification::scan(

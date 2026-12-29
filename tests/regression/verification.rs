@@ -50,6 +50,41 @@ fn quantitative_regression() {
 }
 
 #[test]
+fn grade_requires_bound_evidence() {
+    let p = papers("PPD 10.93%.");
+    let pdf = json!({"status":"INDEXED","doi":p[0].doi,"sha256":"example","pages":[{"page":14,"quantities":extract("PPD 10.93%")}]});
+    let e = Evidence::with_pdf(&p, vec![pdf.clone()]);
+    let r = scan("PPD 10.93% [논문 1]", &p, false, &e);
+    assert_eq!(r["items"][0]["grade"], "C");
+    assert_eq!(r["quality"]["linked_pct"], 100.0);
+    let mut review = json!({"id":r["items"][0]["id"],"doi":p[0].doi,"sha256":"example","page":14,"reviewer":"test","basis":"text"});
+    let index = json!([pdf]);
+    for grade in ["B", "A"] {
+        let out = quality::apply_manual(r.clone(), &index, &json!([review])).unwrap();
+        assert_eq!(out["items"][0]["grade"], grade);
+        review["table"] = json!("table 1");
+        review["conditions"] = json!("conditions");
+    }
+    for (key, value) in [
+        ("page", json!(15)),
+        ("sha256", json!("other")),
+        ("id", json!("invalid")),
+    ] {
+        let mut bad = review.clone();
+        bad[key] = value;
+        assert!(quality::apply_manual(r.clone(), &index, &json!([bad])).is_err());
+    }
+    assert_eq!(
+        check("none", "수치 없음")["quality"]["linked_pct"],
+        Value::Null
+    );
+    assert_eq!(
+        check("PPD 10.93%p", "PPD 10.93% [논문 1]")["items"][0]["grade"],
+        "F"
+    );
+}
+
+#[test]
 fn pdf_hits_are_candidates_only() {
     let p = papers("목재는 1.8톤의 탄소를 저장한다.");
     let mut pdf = json!({"status":"INDEXED","doi":p[0].doi,"sha256":"example"});

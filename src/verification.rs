@@ -1,6 +1,7 @@
 //! 원문과 초안을 입력으로 받는 결정론적 검토. 네트워크와 게시를 수행하지 않는다.
 mod context;
 pub(crate) mod pdf;
+pub(crate) mod quality;
 mod quantity;
 mod tables;
 use crate::academic::Paper;
@@ -180,6 +181,7 @@ pub fn scan(body: &str, papers: &[Paper], wed: bool, e: &Evidence) -> Value {
     let mut report = summarize(body, rows);
     report["tables"] = tables;
     pdf::locate(&mut report, e);
+    quality::grade(&mut report);
     report
 }
 fn summarize(body: &str, rows: Vec<Value>) -> Value {

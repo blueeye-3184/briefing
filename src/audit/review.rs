@@ -18,7 +18,13 @@ impl Audit {
                 .flatten()
                 .filter(|v| v["reason"] != "PENDING")
                 .count() as u64;
-        let summary = json!({"status":status,"errors":errors,"pending_lines":pending.len(),"pass":q["pass"],"warnings":q["warnings"],"semantic":ai["status"],"body_sha256":q["body_sha256"]});
+        let indexed = self.data["pdf_review"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["status"] == "INDEXED")
+            .count();
+        let summary = json!({"status":status,"errors":errors,"pending_lines":pending.len(),"pass":q["pass"],"warnings":q["warnings"],"semantic":ai["status"],"body_sha256":q["body_sha256"],"quality":q["quality"],"pdf_indexed":indexed,"table_compared":q["tables"]["compared"],"table_pending":q["tables"]["pending"]});
         self.write_review("quantitative_review.json", q)?;
         self.write_review("semantic_review.json", ai)?;
         let mut md = format!(
@@ -46,6 +52,8 @@ impl Audit {
                 item["reason"].as_str().unwrap_or("-")
             ));
         }
+        let quality = &q["quality"];
+        md.push_str(&format!("\n## 근거 확인 수준\n\n대상 수치 {}건 중 인용 연결 {}건, 근거 위치 연결 {}건, PDF 위치 후보 {}건이다. PDF 색인 {}편.\n\n항목별 등급 {}\n\n본문·표 대조 {}건 중 대기 {}건, 연결 보류 {}건이다.\n",quality["quantities"],quality["linked"],quality["located"],quality["pdf_candidate_items"],indexed,quality["grades"],q["tables"]["compared"],q["tables"]["pending"],q["tables"]["unpaired"]));
         if status != "CHECKING" {
             let snapshot = json!({"summary":summary,"quantitative":q,"semantic":ai});
             self.data["verification_attempts"]
