@@ -1,0 +1,109 @@
+name: Monthly Notion briefing
+on:
+  schedule:
+    - cron: '37 1 2 * *'
+  workflow_dispatch:
+    inputs:
+      month:
+        description: '집계 월 YYYY-MM (비우면 전월)'
+        required: false
+      publish:
+        description: '마감된 월의 보고서 7개를 Notion에 등록'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: monthly-briefing-production
+  cancel-in-progress: false
+jobs:
+  monthly:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      TZ: Asia/Seoul
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Resolve reporting month
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.month }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          test -n "$created"
+          first=$(date -d "$created" +%Y-%m-01)
+          month=${REQUESTED:-$(date -d "$first -1 day" +%Y-%m)}
+          [[ "$month" =~ ^[0-9]{4}-(0[1-9]|1[0-2])$ ]]
+          cmd=monthly-preview
+          if [[ "$GITHUB_EVENT_NAME" == schedule || "$PUBLISH" == true ]]; then cmd=monthly; fi
+          echo "month=$month" >> "$GITHUB_OUTPUT"
+          echo "cmd=$cmd" >> "$GITHUB_OUTPUT"
+      - name: Notify monthly start
+        if: steps.target.outputs.cmd == 'monthly'
+        continue-on-error: true
+        env:
+          PHASE: start
+          MONTH: ${{ steps.target.outputs.month }}
+          ALERT_RECORD: monthly-start.md
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: bash .github/scripts/notify.sh
+      - name: Test and build
+        id: build
+        shell: bash
+        run: |
+          cargo test --locked 2>&1 | tee monthly-tests.log
+          cargo build --release --locked 2>&1 | tee -a monthly-tests.log
+      - name: Group daily sources by weekday
+        id: report
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          PARENT_PAGE_ID: ${{ secrets.PARENT_PAGE_ID }}
+          MONTH: ${{ steps.target.outputs.month }}
+          CMD: ${{ steps.target.outputs.cmd }}
+        run: target/release/daily-briefing "$CMD" "$MONTH"
+      - name: Record coverage
+        if: always()
+        id: coverage
+        run: |
+          echo '# 월간 브리핑 점검' > monthly-check.md
+          echo '대상 월 ${{ steps.target.outputs.month }} · 월 선택 ${{ steps.target.outcome }} · 빌드 ${{ steps.build.outcome }} · 집계 ${{ steps.report.outcome }}' >> monthly-check.md
+          if [[ -s monthly-tests.log && "${{ steps.build.outcome }}" != success ]]; then
+            echo '~~~text' >> monthly-check.md
+            cat monthly-tests.log >> monthly-check.md
+            echo '~~~' >> monthly-check.md
+          fi
+          for f in artifacts/monthly/*/report.json; do
+            if [[ -s "$f" ]]; then
+              jq -r '.[] | "- \(.weekday) · \(.status) · \(.count)건 · 확인 필요 \(.missing | join(", ")) · 예정 \(.future | join(", "))"' "$f" >> monthly-check.md
+              jq -r '"detail=집계 \(map(.count)|add)건 · 확인 필요 \(map(.missing|length)|add)건"' "$f" >> "$GITHUB_OUTPUT"
+            fi
+          done
+          cat monthly-check.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Notify monthly finish
+        if: always() && steps.target.outputs.cmd == 'monthly'
+        continue-on-error: true
+        env:
+          PHASE: finish
+          MONTH: ${{ steps.target.outputs.month }}
+          BUILD: ${{ steps.build.outcome }}
+          PUBLISH: ${{ steps.report.outcome }}
+          DETAIL: ${{ steps.coverage.outputs.detail }}
+          ALERT_RECORD: monthly-finish.md
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: bash .github/scripts/notify.sh
+      - name: Save monthly evidence without private content
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: monthly-check-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            monthly-*.md
+            monthly-tests.log
+            artifacts/monthly/*/report.json

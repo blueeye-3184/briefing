@@ -152,6 +152,7 @@ fn candidate(v: &Value, wednesday: bool) -> Option<Paper> {
     })
 }
 
+mod discovery;
 mod provider;
 mod review;
 use provider::{Cache, Provider};
@@ -204,7 +205,7 @@ fn assess(
                 }
             }
         };
-        review.push(json!({"grade":grade,"id":id,"title":row["title"],"doi":row["doi"],
+        review.push(json!({"grade":grade,"id":id,"title":row["title"],"doi":row["doi"],"source":row.get("origin").and_then(Value::as_str).unwrap_or("OpenAlex"),
             "openalex_id":row["id"],"year":row["publication_year"],"first_author":row.pointer("/authorships/0/author/display_name"),
             "journal":row.pointer("/primary_location/source/display_name"),"license":row.pointer("/best_oa_location/license"),
             "pdf_url":row.pointer("/best_oa_location/pdf_url"),"landing_page_url":row.pointer("/best_oa_location/landing_page_url"),
@@ -235,7 +236,28 @@ pub fn search(
     } else {
         "open_access.is_oa:true,type:article,is_retracted:false,primary_location.source.type:journal,has_abstract:true"
     };
-    for keyword in keywords {
+    let extra = discovery::search(client, keywords[0], &mut cache, &mut cr, deadline);
+    let mut discovery_queries = Vec::new();
+    let mut queries: Vec<_> = keywords
+        .into_iter()
+        .map(|k| (k, filter.to_string(), "OpenAlex"))
+        .collect();
+    queries.push((
+        keywords[0],
+        format!("{filter},authorships.institutions.country_code:KR"),
+        "OpenAlex_KR",
+    ));
+    let ids = extra
+        .candidates
+        .keys()
+        .filter(|k| k.starts_with("https://doi.org/"))
+        .cloned()
+        .collect::<Vec<_>>();
+    if !ids.is_empty() {
+        queries.push(("", format!("{filter},doi:{}", ids.join("|")), "DOI_batch"));
+    }
+    let query_count = queries.len();
+    for (keyword, filter, origin) in queries {
         let before = oa.fallback_hits;
         let result = oa.get(
             &mut cache,
@@ -243,11 +265,13 @@ pub fn search(
             deadline,
             || {
                 let mut req = client.get("https://api.openalex.org/works").query(&[
-                    ("search", keyword),
-                    ("filter", filter),
-                    ("per_page", "20"),
+                    ("filter", filter.as_str()),
+                    ("per_page", if keyword.is_empty() { "25" } else { "20" }),
                     ("mailto", mail.as_str()),
                 ]);
+                if !keyword.is_empty() {
+                    req = req.query(&[("search", keyword)]);
+                }
                 if !key.is_empty() {
                     req = req.query(&[("api_key", key.as_str())]);
                 }
@@ -255,7 +279,16 @@ pub fn search(
             },
             std::thread::sleep,
         );
+        discovery_queries.push(json!({"source":origin,"count":result.as_ref().and_then(Value::as_array).map(Vec::len),"fallback":oa.fallback_hits>before}));
         if let Some(Value::Array(mut batch)) = result {
+            if origin == "DOI_batch" {
+                batch.retain(|v| {
+                    review::identity(v).is_some_and(|id| extra.candidates.contains_key(&id))
+                });
+            }
+            for item in &mut batch {
+                item["origin"] = json!(origin);
+            }
             if oa.fallback_hits > before {
                 previous.append(&mut batch);
             } else {
@@ -265,7 +298,7 @@ pub fn search(
     }
     // 같은 DOI에 대해 새 검색이 철회·라이선스 변경을 알리면 이전 판정으로 덮지 않습니다.
     rows.append(&mut previous);
-    let (papers, review) = assess(rows, wed, |p| {
+    let (papers, mut review) = assess(rows, wed, |p| {
         let doi = p.doi.strip_prefix("https://doi.org/")?;
         cr.get(
             &mut cache,
@@ -279,6 +312,7 @@ pub fn search(
             std::thread::sleep,
         )
     });
+    let discovery = extra.merge(&mut review);
     let saved = cache.save(path).is_ok();
     let mut counts = std::collections::BTreeMap::new();
     for item in &review {
@@ -305,7 +339,7 @@ pub fn search(
             || oa.invalid
             || cr.invalid
             || oa.fallback_hits > 0);
-    let metrics = json!({"status":status,"query_count":3,"request_count":oa.request_count,"rate_limited_count":oa.rate_limited_count,
+    let metrics = json!({"status":status,"query_count":query_count,"discovery":discovery,"queries":discovery_queries,"request_count":oa.request_count,"rate_limited_count":oa.rate_limited_count,
         "success_count":oa.success_count,"eligible_paper_count":papers.len(),"polite_pool_configured":!mail.is_empty(),
         "api_key_configured":!key.trim().is_empty(),"openalex":oa,"crossref":cr,"cache_saved":saved,"grades":counts});
     let output = json!({"report_date":date.0.to_string(),"topic":topic,"collected_at":crate::audit::now(),

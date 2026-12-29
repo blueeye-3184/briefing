@@ -99,6 +99,12 @@ pub(super) fn request(req: reqwest::blocking::RequestBuilder, openalex: bool) ->
             });
         }
         Response::Data(v["results"].take())
+    } else if let Some(items) = v.pointer("/message/items").and_then(Value::as_array) {
+        Response::Data(json!({"items":items.iter().filter_map(|m|{
+            let doi=field(m,"/DOI");
+            let title=field(m,"/title/0");
+            (!doi.is_empty() && !title.is_empty()).then(||json!({"doi":doi,"title":title}))
+        }).collect::<Vec<_>>()}))
     } else {
         let m = &v["message"];
         if field(m, "/DOI").is_empty()
@@ -150,7 +156,12 @@ impl Provider {
                 }
         });
         if let Some(entry) = cached
-            && now - entry.at < if openalex { DAY } else { 8 * DAY }
+            && now - entry.at
+                < if openalex || key.starts_with("search:") {
+                    DAY
+                } else {
+                    8 * DAY
+                }
         {
             self.cache_hits += 1;
             self.oldest_cache_age_seconds = self.oldest_cache_age_seconds.max(now - entry.at);

@@ -5,7 +5,7 @@ export TZ=KST-9 GITHUB_REPOSITORY=test/repo GITHUB_RUN_ID=1 GITHUB_SERVER_URL=ht
 export GITHUB_STEP_SUMMARY
 GITHUB_STEP_SUMMARY=$(mktemp)
 trap 'rm -f "$GITHUB_STEP_SUMMARY"' EXIT
-unset SLACK_WEBHOOK_URL
+unset SLACK_WEBHOOK_URL MONTH ALERT_RECORD
 gh() { echo '2026-12-28T23:17:00Z'; }
 date() {
   if [[ "$1" == +%s ]]; then echo "$NOW"; else command date "$@"; fi
@@ -46,4 +46,11 @@ curl() { echo '200'; }
 check 'HTTP 200'
 curl() { return 7; }
 check '연결 실패'
+MONTH=2026-12
+PHASE=start
+GITHUB_EVENT_NAME=schedule
+NOW=$(command date -d "2027-01-02 10:52:00" +%s)
+check '2026-12 월간 브리핑'
+grep -Fq '15분 이상 지연' "$GITHUB_STEP_SUMMARY"
+grep -Fq '예약 10:37 · 지연 15분 0초' "$GITHUB_STEP_SUMMARY"
 echo 'Slack event checks passed'
