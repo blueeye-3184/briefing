@@ -3,7 +3,32 @@
 #[path = "../tests/regression/schedule.rs"]
 mod regression;
 // 날짜 계산과 요일 번호를 제공합니다.
-use chrono::{Datelike, FixedOffset, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, Utc};
+
+// GitHub의 재실행에서도 최초 생성 시각을 기준으로 같은 예약 회차를 선택합니다.
+pub struct Schedule {
+    pub date: ReportDate,
+    pub created: DateTime<FixedOffset>,
+    pub due: DateTime<FixedOffset>,
+}
+
+impl Schedule {
+    pub fn from_created(raw: &str) -> anyhow::Result<Self> {
+        let kst = FixedOffset::east_opt(9 * 3600).unwrap();
+        let created = DateTime::parse_from_rfc3339(raw)?.with_timezone(&kst);
+        // 08:17 이전에는 전날 예약이 가장 최근입니다.
+        let offset = Duration::minutes(8 * 60 + 17);
+        let date = (created - offset).date_naive();
+        let due = (date.and_time(chrono::NaiveTime::MIN) + offset)
+            .and_local_timezone(kst)
+            .unwrap();
+        Ok(Self {
+            date: ReportDate(date),
+            created,
+            due,
+        })
+    }
+}
 
 // 원래 일정의 월요일부터 일요일까지 주제와 검색어를 보관합니다.
 const DAYS: [(&str, &str, [&str; 3]); 7] = [

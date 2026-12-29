@@ -68,8 +68,18 @@ jobs:
         run: |
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "linux-briefing-$GITHUB_SHA" --dir bin
           chmod +x bin/daily-briefing
+      - name: Read original schedule run creation time
+        if: github.event_name == 'schedule'
+        id: clock
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.created_at')
+          test -n "$created"
+          echo "created=$created" >> "$GITHUB_OUTPUT"
       - name: Publish requested briefing
         env:
+          CREATED_AT: ${{ steps.clock.outputs.created }}
           REPORT_DATE: ${{ inputs.report_date }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
@@ -78,7 +88,9 @@ jobs:
           OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
         run: |
-          if [[ -n "$REPORT_DATE" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            bin/daily-briefing scheduled "$CREATED_AT"
+          elif [[ -n "$REPORT_DATE" ]]; then
             bin/daily-briefing run "$REPORT_DATE"
           else
             bin/daily-briefing run
@@ -87,6 +99,7 @@ jobs:
         if: always()
         run: |
           if [[ -s artifacts/manifest.json ]]; then
+            jq -r 'if .schedule then "대상일 \(.run.report_date) · 예약 \(.schedule.due_at) · 생성 지연 \(.schedule.delay_seconds)초 · 전날 \(.schedule.previous_status // "미확인")" else empty end' artifacts/manifest.json >> "$GITHUB_STEP_SUMMARY"
             jq -r '[.run.topic, .run.status, .academic_search.status, .notion.status, (.failure.stage // "")] | join(" · ")' artifacts/manifest.json >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Upload run evidence

@@ -72,8 +72,36 @@ pub fn inspect(date: &ReportDate) -> Result<()> {
 }
 // 실행 결과를 반드시 manifest의 최종 상태에 반영합니다.
 pub fn execute(date: &ReportDate, preview: bool) -> Result<()> {
+    execute_with(date, preview, None)
+}
+
+pub fn scheduled(slot: &crate::schedule::Schedule) -> Result<()> {
+    execute_with(&slot.date, false, Some(slot))
+}
+
+fn execute_with(
+    date: &ReportDate,
+    preview: bool,
+    schedule: Option<&crate::schedule::Schedule>,
+) -> Result<()> {
     // 외부 호출 전에 실행 기록을 초기화합니다.
     let mut audit = Audit::new(date)?;
+    audit.data["run"]["report_date"] = json!(date.0.to_string());
+    if let Some(slot) = schedule {
+        let delay = (slot.created - slot.due).num_seconds();
+        audit.data["schedule"] = json!({
+            "due_at":slot.due.to_rfc3339(), "created_at":slot.created.to_rfc3339(),
+            "delay_seconds":delay
+        });
+        if delay >= 3600 {
+            println!(
+                "::warning::{} 예약 대비 실행 생성 지연 {}분",
+                date.0,
+                delay / 60
+            );
+        }
+    }
+    audit.save()?;
     // 네트워크와 설정 검증을 포함한 파이프라인 결과를 수집합니다.
     let result = pipeline(date, preview, &mut audit);
     // 오류 시에도 완료 시각을 남깁니다.
@@ -140,6 +168,22 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
         audit.stage = "NOTION_CHECK";
         // 시작 시각을 남겨 시간 초과 위치를 식별합니다.
         audit.log("중복·부분 게시 확인")?;
+        // 전날 조회 실패는 오늘 발행을 막지 않으며 과거 페이지를 자동으로 쓰지 않습니다.
+        if audit.data.get("schedule").is_some()
+            && let Some(previous) = date.0.pred_opt()
+        {
+            let state = match n.lookup(&ReportDate(previous)) {
+                Ok(Some(_)) => "FOUND",
+                Ok(None) => "NOT_FOUND",
+                Err(_) => "CHECK_FAILED",
+            };
+            audit.data["schedule"]["previous_date"] = json!(previous.to_string());
+            audit.data["schedule"]["previous_status"] = json!(state);
+            audit.save()?;
+            if state != "FOUND" {
+                println!("::warning::{previous} 게시본 확인 필요 ({state})");
+            }
+        }
         // 재실행에서 완료된 페이지가 있으면 API 사용을 생략합니다.
         if let Some(id) = n.lookup(date)? {
             record_page(audit, &id);
