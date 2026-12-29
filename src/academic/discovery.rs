@@ -66,7 +66,7 @@ fn kci(client: &Client, term: &str) -> (&'static str, Vec<Value>) {
     }
 }
 
-fn identifier(s: &str) -> Option<String> {
+pub(super) fn identifier(s: &str) -> Option<String> {
     let id = s.trim().to_ascii_lowercase();
     let id = id.strip_prefix("https://doi.org/").unwrap_or(&id);
     (id.starts_with("10.")

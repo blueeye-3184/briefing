@@ -153,6 +153,8 @@ fn candidate(v: &Value, wednesday: bool) -> Option<Paper> {
 }
 
 mod discovery;
+mod history;
+use history::History;
 mod provider;
 mod review;
 use provider::{Cache, Provider};
@@ -174,15 +176,44 @@ fn preliminary(row: &Value, wed: bool) -> Result<Paper, Grade> {
     candidate(row, wed).ok_or(Grade::Rejected)
 }
 
+fn green_building(title: &str) -> bool {
+    let t = normalized(title).replace('-', " ");
+    [
+        "목조",
+        "목재",
+        "목구조",
+        "흙건축",
+        "흙 건축",
+        "건축",
+        "건물",
+        "한옥",
+        "timber",
+        "wooden building",
+        "wood construction",
+        "earthen",
+        "rammed earth",
+        "green building",
+        "sustainable building",
+        "low carbon building",
+        "sustainable architecture",
+        "building material",
+        "building energy",
+    ]
+    .iter()
+    .any(|term| t.contains(term))
+}
+
 // 모델에 보내는 자료와 사람이 확인할 후보를 분리합니다.
 fn assess(
     rows: Vec<Value>,
     wed: bool,
+    history: &History,
     mut crossref: impl FnMut(&Paper) -> Option<Value>,
 ) -> (Vec<Paper>, Vec<Value>) {
     let mut papers = Vec::new();
     let mut review = Vec::new();
     let mut seen = HashSet::new();
+    let mut ranked = Vec::new();
     for row in rows {
         let id = review::identity(&row);
         if let Some(key) = &id
@@ -190,8 +221,18 @@ fn assess(
         {
             continue;
         }
+        let rank = history.rank(id.as_deref().unwrap_or_default());
+        let order = row["topic_position"].as_u64().unwrap_or(u64::MAX);
+        ranked.push((rank, order, id, row));
+    }
+    // 같은 DOI의 첫 관측을 유지한 뒤 동순위는 기존 검색 관련도 순서를 보존합니다.
+    ranked.sort_by_key(|v| (v.0, v.1));
+    for ((count, last), _, id, row) in ranked {
         let (grade, detail) = match preliminary(&row, wed) {
             Err(g) => (g, Value::Null),
+            Ok(_) if row["off_topic"] == true => {
+                (Grade::Rejected, json!({"reason":"topic_mismatch"}))
+            }
             Ok(_) if papers.len() >= 10 => (Grade::NotChecked, json!({"reason":"target_reached"})),
             Ok(p) => {
                 if let Some(m) = crossref(&p) {
@@ -209,15 +250,31 @@ fn assess(
             "openalex_id":row["id"],"year":row["publication_year"],"first_author":row.pointer("/authorships/0/author/display_name"),
             "journal":row.pointer("/primary_location/source/display_name"),"license":row.pointer("/best_oa_location/license"),
             "pdf_url":row.pointer("/best_oa_location/pdf_url"),"landing_page_url":row.pointer("/best_oa_location/landing_page_url"),
-            "check":detail}));
+            "prior_count":count,"last_cited":last.map(|d|d.to_string()),"check":detail}));
     }
     (papers, review)
 }
 
+pub enum Selection<'a> {
+    Standalone,
+    Daily,
+    Published(&'a HashSet<String>),
+}
 pub fn search(
     client: &Client,
     date: &crate::schedule::ReportDate,
+    mode: Selection<'_>,
 ) -> anyhow::Result<(Vec<Paper>, Value, bool)> {
+    let history = if matches!(mode, Selection::Daily) {
+        History::read(client, date)
+    } else {
+        History::default()
+    };
+    let published = if let Selection::Published(ids) = mode {
+        Some(ids)
+    } else {
+        None
+    };
     let (day, topic, keywords) = date.day();
     let wed = day == "수요일";
     std::fs::create_dir_all("artifacts")?;
@@ -256,6 +313,38 @@ pub fn search(
     if !ids.is_empty() {
         queries.push(("", format!("{filter},doi:{}", ids.join("|")), "DOI_batch"));
     }
+    if !history.cited.is_empty() {
+        let terms = match day {
+            "월요일" => ["구미 부동산", "김천 주택"],
+            "화요일" => ["mass timber buildings", "rammed earth"],
+            "수요일" => ["BIM automation", "generative building design"],
+            "목요일" => ["landscape design", "urban green space"],
+            "금요일" => ["건설 연구개발", "건축 기술개발"],
+            "토요일" => ["architectural practice management", "architectural firms"],
+            _ => ["building information database", "BIM data management"],
+        };
+        for term in terms {
+            queries.push((
+                "",
+                format!(
+                    "{filter},title.search:{term},to_publication_date:{}",
+                    date.0
+                ),
+                "OpenAlex_topic",
+            ));
+        }
+    }
+    if let Some(target) = published {
+        let mut ids: Vec<_> = target
+            .iter()
+            .filter(|d| discovery::identifier(d).is_some())
+            .cloned()
+            .collect();
+        ids.sort();
+        if !ids.is_empty() {
+            queries.push(("", format!("{filter},doi:{}", ids.join("|")), "Published"));
+        }
+    }
     let query_count = queries.len();
     for (keyword, filter, origin) in queries {
         let before = oa.fallback_hits;
@@ -269,6 +358,9 @@ pub fn search(
                     ("per_page", if keyword.is_empty() { "25" } else { "20" }),
                     ("mailto", mail.as_str()),
                 ]);
+                if origin == "OpenAlex_topic" {
+                    req = req.query(&[("sort", "publication_date:desc")]);
+                }
                 if !keyword.is_empty() {
                     req = req.query(&[("search", keyword)]);
                 }
@@ -286,7 +378,14 @@ pub fn search(
                     review::identity(v).is_some_and(|id| extra.candidates.contains_key(&id))
                 });
             }
-            for item in &mut batch {
+            for (position, item) in batch.iter_mut().enumerate() {
+                if origin == "OpenAlex_topic" {
+                    item["topic_position"] = json!(position);
+                }
+                if published.is_none() && day == "화요일" && !green_building(field(item, "/title"))
+                {
+                    item["off_topic"] = json!(true);
+                }
                 item["origin"] = json!(origin);
             }
             if oa.fallback_hits > before {
@@ -298,7 +397,10 @@ pub fn search(
     }
     // 같은 DOI에 대해 새 검색이 철회·라이선스 변경을 알리면 이전 판정으로 덮지 않습니다.
     rows.append(&mut previous);
-    let (papers, mut review) = assess(rows, wed, |p| {
+    if let Some(target) = published {
+        rows.retain(|row| review::identity(row).is_some_and(|id| target.contains(&id)));
+    }
+    let (papers, mut review) = assess(rows, wed, &history, |p| {
         let doi = p.doi.strip_prefix("https://doi.org/")?;
         cr.get(
             &mut cache,
@@ -339,7 +441,7 @@ pub fn search(
             || oa.invalid
             || cr.invalid
             || oa.fallback_hits > 0);
-    let metrics = json!({"status":status,"query_count":query_count,"discovery":discovery,"queries":discovery_queries,"request_count":oa.request_count,"rate_limited_count":oa.rate_limited_count,
+    let metrics = json!({"citation_history":history.metrics(&papers),"status":status,"query_count":query_count,"discovery":discovery,"queries":discovery_queries,"request_count":oa.request_count,"rate_limited_count":oa.rate_limited_count,
         "success_count":oa.success_count,"eligible_paper_count":papers.len(),"polite_pool_configured":!mail.is_empty(),
         "api_key_configured":!key.trim().is_empty(),"openalex":oa,"crossref":cr,"cache_saved":saved,"grades":counts});
     let output = json!({"report_date":date.0.to_string(),"topic":topic,"collected_at":crate::audit::now(),
