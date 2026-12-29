@@ -1,5 +1,23 @@
 // 이전 배포와 요일별 주제·검색어·폴더를 비교합니다.
 use super::*;
+
+#[test]
+fn latest_due_slot_uses_original_creation_time() {
+    assert!(
+        include_str!("../../.github/workflows/daily_briefing.yml").contains("cron: '17 23 * * *'")
+    );
+    for (created, date, delay) in [
+        ("2026-12-15T16:52:02Z", "2026-12-15", 63302),
+        ("2026-12-25T03:12:21Z", "2026-12-25", 14121),
+        ("2027-01-01T08:16:59+09:00", "2026-12-31", 86399),
+        ("2026-12-31T23:17:00Z", "2027-01-01", 0),
+    ] {
+        let slot = Schedule::from_created(created).unwrap();
+        assert_eq!(slot.date.0.to_string(), date);
+        assert_eq!((slot.created - slot.due).num_seconds(), delay);
+    }
+    assert!(Schedule::from_created("").is_err());
+}
 // 7일을 모두 검증하는 비게시 비교 실행입니다.
 #[test]
 fn full_week_parity() {

@@ -17,7 +17,10 @@ fn main() -> anyhow::Result<()> {
         ),
         // 특정 날짜의 제목을 조회하면 외부 서비스에 접속하지 않습니다.
         [cmd, date] if cmd == "title" => println!("{}", schedule::ReportDate::parse(date)?.title()),
-        // 날짜를 생략하면 실행 당시 한국 날짜로 발행합니다.
+        [cmd, created] if cmd == "scheduled" => {
+            run::scheduled(&schedule::Schedule::from_created(created)?)?
+        }
+        // 수동 실행에서 날짜를 생략하면 실행 당시 한국 날짜로 발행합니다.
         [cmd] if cmd == "run" => run::execute(&schedule::ReportDate::today(), false)?,
         // 복구는 반드시 지정한 날짜의 제목과 폴더를 사용합니다.
         [cmd, date] if cmd == "run" => run::execute(&schedule::ReportDate::parse(date)?, false)?,
@@ -29,7 +32,7 @@ fn main() -> anyhow::Result<()> {
         [cmd, date] if cmd == "inspect" => run::inspect(&schedule::ReportDate::parse(date)?)?,
         // 지원하지 않는 명령은 오류로 반환합니다.
         _ => anyhow::bail!(
-            "사용법: daily-briefing run [YYYY-MM-DD] | title/inspect/preview YYYY-MM-DD"
+            "사용법: daily-briefing run [YYYY-MM-DD] | scheduled RFC3339 | title/inspect/preview YYYY-MM-DD"
         ),
     }
     // 정상 종료를 운영체제에 전달합니다.

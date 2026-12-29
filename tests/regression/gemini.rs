@@ -17,7 +17,11 @@ fn scenario(outputs: Vec<Result<String, &'static str>>) -> (bool, Value) {
     // 모의 응답을 순서대로 제공합니다.
     let mut responses = outputs.into_iter();
     // 테스트에서도 실제 폴백과 축약·기록 함수를 통과합니다.
-    let result = generate_with(&date, &[], false, &mut audit, |_, _, _, _| {
+    let result = generate_with(&date, &[], false, &mut audit, |_, prompt, _, _| {
+        if prompt.starts_with("직전 결과는") {
+            assert!(prompt.contains(&"가".repeat(11001)));
+            assert!(!prompt.contains(&"나".repeat(11001)));
+        }
         responses.next().expect("예상 외 추가 호출")
     });
     // 응답을 모두 사용했는지 확인합니다.
@@ -49,8 +53,16 @@ fn length_policy() {
     // 축약이 정확히 상한인 경우 성공입니다.
     assert!(ok);
     assert_eq!(rows[1]["attempt_type"], "CONDENSE");
-    // 축약이 또 초과하면 새 모델을 시작하지 않습니다.
-    assert!(!scenario(vec![Ok("가".repeat(11001)), Ok("나".repeat(11001))]).0);
+    let long = Ok("가".repeat(11001));
+    let (ok, rows) = scenario(vec![
+        long.clone(),
+        Ok("나".repeat(11001)),
+        Ok("다".repeat(9000)),
+    ]);
+    assert!(ok);
+    assert_eq!(rows[2]["attempt_type"], "CONDENSE_RETRY");
+    assert_eq!(rows[2]["model"], rows[0]["model"]);
+    assert!(!scenario(vec![long; 3]).0);
 }
 // 일시적 오류에만 다른 모델을 시도합니다.
 #[test]
@@ -101,6 +113,11 @@ fn prompts_and_deficits() {
         assert!(refs.contains(&papers[0].doi));
         assert!(refs.contains("자료 결손"));
     }
+    let mut same = papers;
+    same[0].oa_url = same[0].doi.clone();
+    let refs = references(&t, &same[..1], true);
+    assert!(refs.contains("전문 직접 링크 미확인"));
+    assert!(!refs.contains("[무료 전문 열람"));
     // 자료가 0건이면 명시적인 결손 섹션을 붙입니다.
     assert!(references(&t, &[], false).contains("UNKNOWN / DEFICIT REPORT"));
 }

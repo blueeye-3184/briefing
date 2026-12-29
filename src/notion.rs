@@ -94,6 +94,18 @@ pub fn blocks(content: &str) -> Result<Vec<Value>> {
             {
                 limit = space + 1;
             }
+            // 링크 표시 문구 내부의 공백에서도 Markdown 링크를 자르지 않습니다.
+            if limit < rest.len()
+                && let Some(span) = LINK
+                    .find_iter(rest)
+                    .find(|m| m.start() < limit && limit < m.end())
+            {
+                ensure!(
+                    span.start() > 0,
+                    "단일 Markdown 링크가 블록 한도를 초과했습니다"
+                );
+                limit = span.start();
+            }
             // 데이터가 있는 조각을 추가합니다.
             out.push(block(current_kind, rich(rest[..limit].trim())));
             // 남은 문자열을 순회합니다.
@@ -365,7 +377,31 @@ fn verify_readback(expected: &[Value], actual: &[Value]) -> Result<()> {
                 content(&parts) == content(&actual_parts),
                 "Notion {number}번 블록 텍스트 불일치"
             );
-            anyhow::bail!("Notion {number}번 블록 링크 주소 또는 적용 범위 불일치");
+            // 원문과 URL을 노출하지 않고 첫 불일치의 위치와 종류를 기록합니다.
+            let links = |nodes: &[(String, Option<String>)]| {
+                let mut start = 0;
+                nodes
+                    .iter()
+                    .filter_map(|(s, url)| {
+                        let from = start;
+                        start += s.chars().count();
+                        url.as_ref().map(|u| (from, start, u.clone()))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let sent = links(&parts);
+            let read = links(&actual_parts);
+            let index = sent.iter().zip(&read).take_while(|(a, b)| a == b).count();
+            let detail = match (sent.get(index), read.get(index)) {
+                (Some((a, b, u)), Some((c, d, v))) => {
+                    format!("범위 {a}..{b} → {c}..{d}, 주소 일치={}", u == v)
+                }
+                _ => format!("개수 {} → {}", sent.len(), read.len()),
+            };
+            anyhow::bail!(
+                "Notion {number}번 블록 {}번째 링크 불일치 ({detail})",
+                index + 1
+            );
         }
     }
     Ok(())

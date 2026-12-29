@@ -57,8 +57,8 @@ fn generate_with(
     for model in MODELS {
         // 원문 생성은 첫 번째 단계입니다.
         let mut contents = prompt.clone();
-        // 허용된 축약 횟수는 한 번입니다.
-        for kind in ["FULL", "CONDENSE"] {
+        // 첫 축약도 길면 같은 시간 예산 안에서 한 번 더 압축합니다.
+        for kind in ["FULL", "CONDENSE", "CONDENSE_RETRY"] {
             // 시작 시각을 기록해 강제 종료 시에도 마지막 시도를 식별합니다.
             let started = Instant::now();
             // 요청이 끝나기 전부터 진행 중인 시도가 보입니다.
@@ -102,13 +102,22 @@ fn generate_with(
                     row["outcome"] = json!("OUTPUT_TOO_LONG");
                     // 실패 시도도 파일에 보존합니다.
                     audit.save()?;
-                    // 두 번째 초과 결과는 다음 모델로 보내지 않습니다.
-                    anyhow::ensure!(kind == "FULL", "축약 후 본문이 11,000자를 초과했습니다");
+                    anyhow::ensure!(
+                        kind != "CONDENSE_RETRY",
+                        "두 차례 축약 후 본문이 11,000자를 초과했습니다"
+                    );
                     // 인용과 수치를 보존하도록 축약 지시를 만듭니다.
-                    contents = templates["condense"]
-                        .as_str()
-                        .unwrap()
-                        .replace("{body}", text.trim());
+                    if kind == "FULL" {
+                        contents = templates["condense"]
+                            .as_str()
+                            .unwrap()
+                            .replace("{body}", text.trim());
+                    } else {
+                        // 첫 축약에서 빠진 인용이 누적되지 않도록 최초 원문을 다시 사용합니다.
+                        contents = format!(
+                            "직전 결과는 공백 포함 {count}자입니다. 인용과 수치를 보존하고 반복 설명을 줄여 9,000자를 목표로 다시 작성하십시오.\n{contents}"
+                        );
+                    }
                 }
                 // 요청 오류는 기밀 응답을 포함하지 않는 코드로 처리합니다.
                 Err(code) => {
@@ -274,7 +283,23 @@ fn references(templates: &Value, papers: &[Paper], wed: bool) -> String {
     // 본문 인용 번호와 같은 순서로 서지정보를 만듭니다.
     for (i, p) in papers.iter().enumerate() {
         // 메타데이터로 DOI와 공개 전문 링크를 직접 조립합니다.
-        lines.push(format!("{}. **{}** — {}; {} {}; DOI: [{}]({}); [무료 전문 열람 (Open Access)]({}); license={}; version={}.",i+1,p.title,p.authors.join(", "),p.journal,p.year.map(|y|y.to_string()).unwrap_or_default(),p.doi,p.doi,p.oa_url,p.oa_license,p.oa_version));
+        let access = if p.doi == p.oa_url {
+            "전문 직접 링크 미확인".to_owned()
+        } else {
+            format!("[무료 전문 열람 (Open Access)]({})", p.oa_url)
+        };
+        lines.push(format!(
+            "{}. **{}** — {}; {} {}; DOI: [{}]({}); {access}; license={}; version={}.",
+            i + 1,
+            p.title,
+            p.authors.join(", "),
+            p.journal,
+            p.year.map(|y| y.to_string()).unwrap_or_default(),
+            p.doi,
+            p.doi,
+            p.oa_license,
+            p.oa_version
+        ));
     }
     // Notion에 각 문헌이 별도 항목으로 표시됩니다.
     lines.join("\n")

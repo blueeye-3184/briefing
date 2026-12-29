@@ -2,6 +2,29 @@
 use super::*;
 
 #[test]
+fn long_paragraph_keeps_link_and_diagnoses_changed_target() {
+    let input = format!(
+        "{} [무료 전문 열람](https://example.org/private)",
+        "가".repeat(1795)
+    );
+    let sent = blocks(&input).unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        signature(&sent[1]).1,
+        vec![(
+            "무료 전문 열람".into(),
+            Some("https://example.org/private".into())
+        )]
+    );
+    let mut read = sent.clone();
+    read[1]["paragraph"]["rich_text"][0]["text"]["link"]["url"] =
+        json!("https://example.org/other");
+    let err = verify_readback(&sent, &read).unwrap_err().to_string();
+    assert!(err.contains("2번 블록 1번째 링크") && err.contains("주소 일치=false"));
+    assert!(!err.contains("example.org"));
+}
+
+#[test]
 fn readback_preserves_text_and_link_ranges_across_node_merges() {
     let url = "https://example.org/paper";
     let paragraph = |nodes| vec![block("paragraph", nodes)];

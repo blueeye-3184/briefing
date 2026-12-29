@@ -64,6 +64,8 @@ fn production_gates() {
         "github.event_name == 'workflow_dispatch'",
         "github.event.repository.default_branch",
         "daily-briefing-production",
+        "bin/daily-briefing scheduled \"$CREATED_AT\"",
+        "bin/daily-briefing run \"$REPORT_DATE\"",
         "if: always()",
         "artifacts/manifest.json",
         "artifacts/run.log",
