@@ -205,3 +205,16 @@ fn alternate_topic_results_without_relaxing_verification() {
     assert!(papers[1].doi.ends_with("/2"));
     assert_eq!(review[2]["check"]["reason"], "topic_mismatch");
 }
+
+#[test]
+fn daily_discovery_does_not_require_notion_history() {
+    assert_eq!(
+        daily_topics(&Selection::Daily, "화요일"),
+        Some(["mass timber buildings", "rammed earth"])
+    );
+    assert_eq!(daily_topics(&Selection::Standalone, "화요일"), None);
+    assert_eq!(
+        daily_topics(&Selection::Published(&HashSet::new()), "화요일"),
+        None
+    );
+}
