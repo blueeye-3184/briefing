@@ -1,4 +1,9 @@
 name: Daily Gemini-Notion Briefing (Rust)
+run-name: >-
+  ${{ github.event_name == 'pull_request' && format('PR #{0} 검증', github.event.number)
+      || github.event_name == 'schedule' && '정기 게시'
+      || inputs.preview_only && '미리보기 (게시 없음)'
+      || '수동 게시' }} · 브리핑 #${{ github.run_number }}
 
 on:
   pull_request:
@@ -79,7 +84,7 @@ jobs:
           retention-days: 2
 
   briefing:
-    name: Publish and verify Notion
+    name: ${{ inputs.preview_only && 'Preview without publishing' || 'Publish and verify Notion' }}
     outputs:
       detail: ${{ steps.summary.outputs.detail }}
     needs: test
