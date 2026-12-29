@@ -1,4 +1,5 @@
 //! 원문과 초안을 입력으로 받는 결정론적 검토. 네트워크와 게시를 수행하지 않는다.
+mod attribution;
 pub(crate) mod command;
 mod context;
 mod derived;
@@ -139,94 +140,152 @@ fn spans(line: &str) -> Vec<(usize, &str)> {
     }
     result
 }
+#[derive(Clone, Copy)]
+struct Heading {
+    line: usize,
+    indent: usize,
+    source: usize,
+}
+
+fn scope(
+    previous: Option<Heading>,
+    line: &str,
+    n: usize,
+    refs: Result<Vec<usize>, &str>,
+) -> Option<Heading> {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() {
+        return previous;
+    }
+    if trimmed.starts_with('|') {
+        return None;
+    }
+    let ids = refs.ok()?;
+    let indent = line.len() - trimmed.len();
+    if trimmed.trim_end().ends_with(':')
+        && ["* ", "- ", "+ "].iter().any(|x| trimmed.starts_with(x))
+        && ids.len() == 1
+    {
+        return Some(Heading {
+            line: n,
+            indent,
+            source: ids[0],
+        });
+    }
+    previous.filter(|h| h.indent < indent && ids.iter().all(|id| *id == h.source))
+}
+
+struct Segment<'a> {
+    text: &'a str,
+    line: usize,
+    offset: usize,
+    table: bool,
+    sources: Vec<usize>,
+    inherited: Option<usize>,
+}
+
+impl Segment<'_> {
+    fn locate(&self, mut item: Value, offset: usize) -> Value {
+        item["line"] = json!(self.line);
+        item["offset"] = json!(self.offset + offset);
+        if let Some(h) = self.inherited {
+            item["inherited_from"] = json!(h);
+            if item["status"] == "ERROR" {
+                item["status"] = json!("PENDING");
+            }
+        }
+        item
+    }
+
+    fn check_quantity(
+        &self,
+        q: Quantity,
+        papers: &[Paper],
+        e: &Evidence,
+        entries: &mut Vec<tables::Entry>,
+    ) -> Value {
+        let ids = &self.sources;
+        if ids.is_empty()
+            && let Some(item) = attribution::corpus(&q, self.text, papers)
+        {
+            return self.locate(item, q.start);
+        }
+        let mut item = derived::compare(&q, self.text, ids, papers).unwrap_or_else(|| {
+            let (status, reason, matched) = decide(&q, ids, e);
+            let source = matched.map(
+                |(n, v)| json!({"number":n,"doi":papers[n-1].doi,"start":v.start,"end":v.end}),
+            );
+            json!({"status":status,"reason":reason,"sources":ids,"evidence":source})
+        });
+        item["kind"] = json!("quantity");
+        item["table"] = json!(self.table);
+        item["claim"] = json!(q);
+        let row = self.locate(item, q.start);
+        let source = row["evidence"]["number"]
+            .as_u64()
+            .map(|n| n as usize)
+            .or_else(|| if ids.len() == 1 { Some(ids[0]) } else { None });
+        if let Some(source) = source {
+            let anchor = if (row["status"] == "PASS" || row["status"] == "WARNING")
+                && row["evidence"]["computed"].is_null()
+            {
+                row["evidence"]["start"].as_u64().map(|n| n as usize)
+            } else {
+                None
+            };
+            entries.push(tables::Entry {
+                line: self.line,
+                table: self.table,
+                source,
+                anchor,
+                q,
+            });
+        }
+        row
+    }
+}
+
 pub fn scan(body: &str, papers: &[Paper], wed: bool, e: &Evidence) -> Value {
     let mut rows = Vec::new();
     let mut entries = Vec::new();
     let mut heading = None;
+    let anchors = attribution::Anchors::new(papers);
     for (i, line) in body.lines().enumerate() {
-        let trimmed = line.trim_start();
-        let indent = line.len() - trimmed.len();
-        let line_refs = citations(line, wed, papers.len());
-        if !trimmed.is_empty()
-            && !trimmed.starts_with('|')
-            && trimmed.trim_end().ends_with(':')
-            && ["* ", "- ", "+ "].iter().any(|x| trimmed.starts_with(x))
-            && let Ok(ids) = &line_refs
-            && ids.len() == 1
-        {
-            heading = Some((i + 1, indent, ids[0]));
-        } else if !trimmed.is_empty()
-            && (trimmed.starts_with('|')
-                || heading.is_some_and(|(_, base, id)| {
-                    indent <= base || !line_refs.as_ref().is_ok_and(|a| a.iter().all(|n| *n == id))
-                }))
-        {
-            heading = None;
-        }
-        for (offset, s) in spans(line) {
-            let mut ids = match citations(s, wed, papers.len()) {
+        let n = i + 1;
+        heading = scope(heading, line, n, citations(line, wed, papers.len()));
+        for (offset, text) in spans(line) {
+            let mut sources = match citations(text, wed, papers.len()) {
                 Ok(ids) => ids,
                 Err(reason) => {
-                    rows.push(json!({"line":i+1,"offset":offset,"status":"ERROR","reason":reason,"sources":[]}));
+                    rows.push(json!({"kind":"citation","line":n,"offset":offset,"status":"ERROR","reason":reason,"sources":[]}));
                     continue;
                 }
             };
-            let prior = rows.len();
-            let scope = heading.filter(|(h, _, _)| *h < i + 1 && ids.is_empty());
-            if let Some((_, _, n)) = scope {
-                ids.push(n)
+            let inherited = heading.filter(|h| h.line < n && sources.is_empty());
+            if let Some(h) = inherited {
+                sources.push(h.source)
             }
-            for mut finding in context::review(s, &ids, papers) {
-                finding["line"] = json!(i + 1);
-                finding["offset"] = json!(offset);
-                rows.push(finding);
-            }
-            for q in extract(s) {
-                let table = line.trim_start().starts_with('|');
-                if let Some(mut item) = derived::compare(&q, s, &ids, papers) {
-                    item["kind"] = json!("quantity");
-                    item["table"] = json!(table);
-                    item["claim"] = json!(q);
-                    item["line"] = json!(i + 1);
-                    item["offset"] = json!(offset + q.start);
-                    rows.push(item);
-                    entries.push(tables::Entry {
-                        line: i + 1,
-                        table,
-                        source: ids[0],
-                        q,
-                        anchor: None,
-                    });
-                    continue;
-                }
-                let (status, reason, matched) = decide(&q, &ids, e);
-                let source = matched.map(
-                    |(n, v)| json!({"number":n,"doi":papers[n-1].doi,"start":v.start,"end":v.end}),
-                );
-                rows.push(json!({"kind":"quantity","table":table,"line":i+1,"offset":offset+q.start,"claim":q,"status":status,"reason":reason,"sources":ids,"evidence":source}));
-                if let Some(n) = matched
-                    .map(|(n, _)| n)
-                    .or_else(|| if ids.len() == 1 { Some(ids[0]) } else { None })
-                {
-                    entries.push(tables::Entry {
-                        line: i + 1,
-                        source: n,
-                        anchor: matched
-                            .filter(|_| status == "PASS" || status == "WARNING")
-                            .map(|(_, v)| v.start),
-                        table,
-                        q,
-                    });
-                }
-            }
-            if let Some((h, _, _)) = scope {
-                for item in &mut rows[prior..] {
-                    item["inherited_from"] = json!(h);
-                    if item["status"] == "ERROR" {
-                        item["status"] = json!("PENDING");
-                    }
-                }
-            }
+            let segment = Segment {
+                text,
+                line: n,
+                offset,
+                table: line.trim_start().starts_with('|'),
+                sources,
+                inherited: inherited.map(|h| h.line),
+            };
+            let context = context::review(text, &segment.sources, papers);
+            let alternate = anchors.candidate(text, &segment.sources, papers);
+            rows.extend(
+                context
+                    .into_iter()
+                    .chain(alternate)
+                    .map(|item| segment.locate(item, 0)),
+            );
+            rows.extend(
+                extract(text)
+                    .into_iter()
+                    .map(|q| segment.check_quantity(q, papers, e, &mut entries)),
+            );
         }
     }
     let tables = tables::crosscheck(&entries, &mut rows);
@@ -242,7 +301,7 @@ fn summarize(body: &str, rows: Vec<Value>) -> Value {
         .into_iter()
         .find(|s| count(s) > 0)
         .unwrap_or("NO_CLAIMS");
-    json!({"body_sha256":hash(body),"status":status,"pass":count("PASS"),"errors":count("ERROR"),"pending":count("PENDING"),"warnings":count("WARNING"),"items":rows})
+    json!({"body_sha256":hash(body),"status":status,"pass":rows.iter().filter(|x|x["kind"]=="quantity" && x["status"]=="PASS").count(),"errors":count("ERROR"),"pending":count("PENDING"),"warnings":count("WARNING"),"items":rows})
 }
 #[cfg(test)]
 #[path = "../tests/regression/verification.rs"]

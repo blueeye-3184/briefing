@@ -31,9 +31,14 @@ if grep -Fq '지연' "$GITHUB_STEP_SUMMARY"; then exit 1; fi
 PHASE=finish
 BUILD=success
 PUBLISH=success
+DETAIL="검증 PENDING · 오류 0건 · 대기 3줄"
 check '✅ 성공'
+grep -Fq "$DETAIL" "$GITHUB_STEP_SUMMARY"
 PUBLISH=failure
+DETAIL="검증 BLOCKED · 오류 2건 · 대기 0줄"
 check '게시 작업 실패'
+grep -Fq "$DETAIL" "$GITHUB_STEP_SUMMARY"
+unset DETAIL
 BUILD=failure
 check 'Rust 검사 실패'
 BUILD=cancelled
