@@ -1,5 +1,6 @@
 //! 원문과 초안을 입력으로 받는 결정론적 검토. 네트워크와 게시를 수행하지 않는다.
 mod context;
+pub(crate) mod pdf;
 mod quantity;
 mod tables;
 use crate::academic::Paper;
@@ -21,6 +22,15 @@ pub struct Evidence {
     pub index: Value,
 }
 impl Evidence {
+    pub fn with_pdf(papers: &[Paper], records: Vec<Value>) -> Self {
+        let mut e = Self::new(papers);
+        for (i, r) in records.into_iter().enumerate() {
+            if e.index[i]["doi"] == r["doi"] {
+                e.index[i]["pdf"] = r;
+            }
+        }
+        e
+    }
     pub fn new(papers: &[Paper]) -> Self {
         let sources: Vec<_> = papers.iter().map(|p| extract(&p.summary)).collect();
         let index=json!(papers.iter().enumerate().map(|(i,p)|json!({"number":i+1,"doi":p.doi,"abstract_sha256":hash(&p.summary),"quantities":sources[i]})).collect::<Vec<_>>());
@@ -169,6 +179,7 @@ pub fn scan(body: &str, papers: &[Paper], wed: bool, e: &Evidence) -> Value {
     let tables = tables::crosscheck(&entries, &mut rows);
     let mut report = summarize(body, rows);
     report["tables"] = tables;
+    pdf::locate(&mut report, e);
     report
 }
 fn summarize(body: &str, rows: Vec<Value>) -> Value {

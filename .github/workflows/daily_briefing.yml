@@ -54,6 +54,11 @@ jobs:
           check cargo clippy --all-targets --locked -- -D warnings
           check cargo test --locked
           check cargo build --locked --release
+          if ! command -v pdftotext >/dev/null; then
+            check sudo apt-get update -qq
+            check sudo apt-get install -y --no-install-recommends poppler-utils
+          fi
+          check python3 tests/pdf_smoke.py target/release/daily-briefing
           check git diff --check
           exit "$failed"
       - name: Save verification record
@@ -114,6 +119,15 @@ jobs:
           path: artifacts/academic-cache-v1.json
           key: academic-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: academic-v1-
+      - name: Prepare PDF text extraction
+        continue-on-error: true
+        run: |
+          if ! command -v pdftotext >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends poppler-utils
+          fi
+          command -v prlimit
+          pdftotext -v
       - name: Preview without publishing
         if: inputs.preview_only
         env:

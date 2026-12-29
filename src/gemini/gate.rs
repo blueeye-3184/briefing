@@ -10,8 +10,12 @@ pub(super) struct Gate<'a> {
     rejected: bool,
 }
 impl<'a> Gate<'a> {
-    pub fn new(papers: &'a [Paper], wed: bool, audit: &mut Audit) -> anyhow::Result<Self> {
-        let evidence = Evidence::new(papers);
+    pub fn new(
+        papers: &'a [Paper],
+        wed: bool,
+        audit: &mut Audit,
+        evidence: Evidence,
+    ) -> anyhow::Result<Self> {
         audit.write_review("evidence.json", &evidence.index)?;
         audit.data["verification_attempts"] = json!([]);
         Ok(Self {

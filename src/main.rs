@@ -6,6 +6,14 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     // 운영 명령과 검증용 명령을 명시적으로 선택합니다.
     match args.as_slice() {
+        [cmd, doi, file] if cmd == "index-pdf" => {
+            anyhow::ensure!(
+                std::fs::metadata(file)?.len() <= library::pdf::MAX as u64,
+                "20MiB 초과"
+            );
+            let result = verification::pdf::inspect(doi, &std::fs::read(file)?);
+            println!("{}", serde_json::to_string_pretty(&result)?);
+        }
         [cmd, date, input, draft] if cmd == "verify-draft" => {
             let date = schedule::ReportDate::parse(date)?;
             let papers: Vec<academic::Paper> = serde_json::from_slice(&std::fs::read(input)?)?;

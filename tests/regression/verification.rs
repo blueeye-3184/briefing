@@ -50,6 +50,18 @@ fn quantitative_regression() {
 }
 
 #[test]
+fn pdf_hits_are_candidates_only() {
+    let p = papers("목재는 1.8톤의 탄소를 저장한다.");
+    let mut pdf = json!({"status":"INDEXED","doi":p[0].doi,"sha256":"example"});
+    pdf["pages"] =
+        json!([{"page":6,"quantities":extract("1톤의 목재는 대략 1.8톤의 CO2를 저장한다.")}]);
+    let e = Evidence::with_pdf(&p, vec![pdf]);
+    let r = scan("목재 1.8 tCO₂ [논문 1]", &p, false, &e);
+    assert_eq!(r["status"], "PENDING");
+    assert_eq!(r["items"][0]["pdf_candidates"]["positions"][0]["page"], 6);
+}
+
+#[test]
 fn excitation_level_is_not_the_peak_frequency() {
     let r = check(
         "Frequency fell to 0.70 Hz.",

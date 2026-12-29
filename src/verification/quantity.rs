@@ -131,7 +131,11 @@ pub fn extract(s: &str) -> Vec<Quantity> {
         let (left, statistic) = context(s, start);
         let mut unit = canonical(&c["unit"]);
         let right = &s[end..];
-        if unit == "t" && right.starts_with("의 이산화탄소") {
+        if unit == "t"
+            && ["의 이산화탄소", "의 CO2", "의 CO₂", "(tCO₂)", "(tCO2)"]
+                .iter()
+                .any(|x| right.starts_with(x))
+        {
             unit = "tCO₂".into()
         }
         if unit == "t" && right.starts_with("의 탄소") {

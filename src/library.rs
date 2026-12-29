@@ -1,5 +1,5 @@
 //! 일일 브리핑에서 실제로 인용한 DOI만 별도 Notion 데이터베이스에 보관합니다.
-mod pdf;
+pub(crate) mod pdf;
 pub mod recovery;
 #[cfg(test)]
 #[path = "../tests/regression/library.rs"]
@@ -80,7 +80,7 @@ fn upload(n: &Publisher<'_>, bytes: Vec<u8>, name: &str) -> Result<String> {
     Ok(id.to_owned())
 }
 
-fn eligible(license: &str) -> bool {
+pub(crate) fn eligible(license: &str) -> bool {
     matches!(
         license,
         "cc0"
@@ -165,6 +165,7 @@ fn upsert(
     page: &str,
     date: &ReportDate,
     events: &mut Vec<Value>,
+    cached: Option<Vec<u8>>,
 ) -> Result<&'static str> {
     let doi = p.doi.to_lowercase();
     let query = response(
@@ -214,11 +215,13 @@ fn upsert(
         status = "link_only";
         if let Some(url) = p.pdf_url.as_deref().filter(|_| eligible(&p.oa_license)) {
             status = "check_pdf";
-            let downloaded = pdf::download(url).inspect_err(|e| {
-                events.push(
+            let downloaded = cached
+                .map_or_else(|| pdf::download(url), Ok)
+                .inspect_err(|e| {
+                    events.push(
                     json!({"stage":"PDF_DOWNLOAD","at":crate::audit::now(),"detail":e.to_string()}),
                 )
-            });
+                });
             if let Ok(data) = downloaded {
                 let hash = format!("{:x}", Sha256::digest(&data));
                 let size = data.len();
@@ -331,6 +334,7 @@ pub fn sync(
     page: &str,
     blocks: &[Value],
     papers: &[Paper],
+    mut files: crate::verification::pdf::Files,
 ) -> Result<Value> {
     let source = source(n)?;
     let mut dois = citations(blocks);
@@ -341,7 +345,7 @@ pub fn sync(
             continue;
         }
         let mut events = Vec::new();
-        let status = match upsert(n, &source, p, page, date, &mut events) {
+        let status = match upsert(n, &source, p, page, date, &mut events, files.remove(&p.doi)) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("::warning::Paper Library {}", e);

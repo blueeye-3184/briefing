@@ -20,18 +20,25 @@ fn review_after_condensing_and_retry_before_publication() {
             json!([[1, final_code]]).to_string(),
         ]
         .into_iter();
-        let result = generate_with(&date, &papers[..1], false, &mut audit, |_, p, _, a| {
-            if a.stage == "SEMANTIC_REVIEW" {
-                assert!(p.contains("각 줄의 모든 연구 주장"));
-                assert!(!p.contains(&"가".repeat(20001)));
-                match a.data["gemini_attempts"].as_array().unwrap().len() {
-                    5 => return Err("UNAVAILABLE"),
-                    6 => return Ok("[]".into()),
-                    _ => {}
+        let result = generate_with(
+            &date,
+            &papers[..1],
+            false,
+            &mut audit,
+            Evidence::new(&papers[..1]),
+            |_, p, _, a| {
+                if a.stage == "SEMANTIC_REVIEW" {
+                    assert!(p.contains("각 줄의 모든 연구 주장"));
+                    assert!(!p.contains(&"가".repeat(20001)));
+                    match a.data["gemini_attempts"].as_array().unwrap().len() {
+                        5 => return Err("UNAVAILABLE"),
+                        6 => return Ok("[]".into()),
+                        _ => {}
+                    }
                 }
-            }
-            Ok(outputs.next().unwrap())
-        });
+                Ok(outputs.next().unwrap())
+            },
+        );
         assert!(outputs.next().is_none());
         assert_eq!(audit.data["gemini_attempts"][2]["outcome"], "REJECTED");
         let attempts = &audit.data["gemini_attempts"];
@@ -75,13 +82,20 @@ fn scenario(outputs: Vec<Result<String, &'static str>>) -> (bool, Value) {
     // 모의 응답을 순서대로 제공합니다.
     let mut responses = outputs.into_iter();
     // 테스트에서도 실제 폴백과 축약·기록 함수를 통과합니다.
-    let result = generate_with(&date, &[], false, &mut audit, |_, prompt, _, _| {
-        if prompt.starts_with("직전 결과는") {
-            assert!(prompt.contains(&"가".repeat(20001)));
-            assert!(!prompt.contains(&"나".repeat(20001)));
-        }
-        responses.next().expect("예상 외 추가 호출")
-    });
+    let result = generate_with(
+        &date,
+        &[],
+        false,
+        &mut audit,
+        Evidence::new(&[]),
+        |_, prompt, _, _| {
+            if prompt.starts_with("직전 결과는") {
+                assert!(prompt.contains(&"가".repeat(20001)));
+                assert!(!prompt.contains(&"나".repeat(20001)));
+            }
+            responses.next().expect("예상 외 추가 호출")
+        },
+    );
     // 응답을 모두 사용했는지 확인합니다.
     assert!(responses.next().is_none());
     // 디스크의 원자적 갱신 결과를 재조회합니다.
@@ -234,10 +248,17 @@ fn quantitative_failure_precedes_model_review() {
     let dir = std::env::temp_dir().join(format!("quantitative-test-{}", std::process::id()));
     let date = crate::schedule::ReportDate::parse("2026-12-02").unwrap();
     let mut audit = Audit::in_dir(&date, &dir).unwrap();
-    let result = generate_with(&date, &papers[..1], false, &mut audit, |_, _, _, a| {
-        assert_eq!(a.stage, "GEMINI_GENERATION");
-        Ok("1.8 t-C [자료 1]".into())
-    });
+    let result = generate_with(
+        &date,
+        &papers[..1],
+        false,
+        &mut audit,
+        Evidence::new(&papers[..1]),
+        |_, _, _, a| {
+            assert_eq!(a.stage, "GEMINI_GENERATION");
+            Ok("1.8 t-C [자료 1]".into())
+        },
+    );
     assert!(result.is_err());
     assert_eq!(audit.data["verification"]["status"], "BLOCKED");
     assert_eq!(

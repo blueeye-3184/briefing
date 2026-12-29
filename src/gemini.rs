@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 // 호출별 오류와 결과를 추적합니다.
 use crate::{academic::Paper, audit::Audit};
 // 재사용 가능한 HTTP 연결입니다.
+use crate::verification::Evidence;
 use reqwest::blocking::Client;
 
 // 기존 서비스의 모델 우선순위를 유지합니다.
@@ -31,6 +32,7 @@ pub fn generate(
     papers: &[Paper],
     degraded: bool,
     audit: &mut Audit,
+    evidence: Evidence,
 ) -> anyhow::Result<String> {
     // 실제 서비스와 모의 검증이 동일한 모델 선택·축약 규칙을 사용합니다.
     generate_with(
@@ -38,6 +40,7 @@ pub fn generate(
         papers,
         degraded,
         audit,
+        evidence,
         |model, prompt, deadline, a| call(client, key, model, prompt, deadline, a),
     )
 }
@@ -47,6 +50,7 @@ fn generate_with(
     papers: &[Paper],
     degraded: bool,
     audit: &mut Audit,
+    evidence: Evidence,
     mut request: impl FnMut(&str, &str, Instant, &mut Audit) -> Result<String, &'static str>,
 ) -> anyhow::Result<String> {
     // 원본 프롬프트의 요일·자료 결손 정책을 불러옵니다.
@@ -66,7 +70,7 @@ fn generate_with(
     // 운영 작업 시간 중 게시를 위한 시간을 별도로 남깁니다.
     let deadline = Instant::now() + Duration::from_secs(600);
     // 일시적 실패만 다음 모델로 넘깁니다.
-    let mut gate = gate::Gate::new(papers, wed, audit)?;
+    let mut gate = gate::Gate::new(papers, wed, audit, evidence)?;
     'models: for (model_index, &model) in MODELS.iter().enumerate() {
         audit.stage = "GEMINI_GENERATION";
         // 원문 생성은 첫 번째 단계입니다.

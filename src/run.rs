@@ -260,10 +260,17 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
                 && audit.data["academic_search"]["status"] != "PROVIDER_INVALID_RESPONSE"),
         "학술 DB 검증 실패"
     );
+    audit.stage = "PDF_EVIDENCE";
+    audit.log("공개 PDF 근거 추출")?;
+    let pdf = crate::verification::pdf::Index::collect(&papers);
+    audit.data["pdf_review"]=json!(pdf.records.iter().map(|r|json!({"doi":r["doi"],"status":r["status"],"sha256":r["sha256"],"count":r["count"]})).collect::<Vec<_>>());
+    let evidence = crate::verification::Evidence::with_pdf(&papers, pdf.records);
+    audit.save()?;
     // 생성 단계로 이동합니다.
     audit.stage = "GEMINI_GENERATION";
     // 본문·출처를 합친 검증 대상 텍스트를 받습니다.
-    let mut content = crate::gemini::generate(&client, &key, date, &papers, degraded, audit)?;
+    let mut content =
+        crate::gemini::generate(&client, &key, date, &papers, degraded, audit, evidence)?;
     let oa = &audit.data["academic_search"]["openalex"];
     if oa["fallback_hits"].as_u64().unwrap_or_default() > 0 {
         let hours = oa["oldest_cache_age_seconds"]
@@ -339,7 +346,7 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
     audit.save()?;
     if !papers.is_empty() && audit.data["academic_search"]["status"] == "SEARCH_OK" {
         audit.stage = "PAPER_LIBRARY";
-        let report = crate::library::sync(&n, date, &id, &blocks, &papers)
+        let report = crate::library::sync(&n, date, &id, &blocks, &papers, pdf.files)
             .unwrap_or_else(|e| json!({"incomplete":true,"error":e.to_string()}));
         if report["incomplete"] == true {
             println!("::warning::Paper Library 확인 필요");
@@ -359,7 +366,7 @@ pub fn library(date: &ReportDate) -> Result<()> {
         .context("게시본 없음")?;
     let target = crate::library::citations(&blocks);
     let (papers, _, _) = crate::academic::search(&client, date, Selection::Published(&target))?;
-    let report = crate::library::sync(&publisher, date, &id, &blocks, &papers)?;
+    let report = crate::library::sync(&publisher, date, &id, &blocks, &papers, Default::default())?;
     let bytes = serde_json::to_string_pretty(&report)?;
     std::fs::write(format!("artifacts/paper-library-{}.json", date.0), &bytes)?;
     println!("{bytes}");
