@@ -2,6 +2,57 @@
 use super::*;
 // 실행별 디렉터리 이름이 병렬 테스트에서 충돌하지 않게 합니다.
 static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[test]
+fn review_after_condensing_and_retry_before_publication() {
+    let papers: Vec<Paper> =
+        serde_json::from_str(include_str!("../../resources/wednesday-materials.json")).unwrap();
+    let date = crate::schedule::ReportDate::parse("2026-12-02").unwrap();
+    for final_code in ["BASE", "PENDING", "OK"] {
+        let dir =
+            std::env::temp_dir().join(format!("semantic-{}-{final_code}", std::process::id()));
+        let mut audit = Audit::in_dir(&date, &dir).unwrap();
+        let mut outputs = [
+            "가".repeat(20001),
+            "오류 [자료 1]".to_owned(),
+            r#"[[1,"UNIT"]]"#.to_owned(),
+            "재생성 [자료 1]".to_owned(),
+            json!([[1, final_code]]).to_string(),
+        ]
+        .into_iter();
+        let result = generate_with(&date, &papers[..1], false, &mut audit, |_, p, _, a| {
+            if a.stage == "SEMANTIC_REVIEW" {
+                assert!(p.contains("각 줄의 모든 연구 주장"));
+                assert!(!p.contains(&"가".repeat(20001)));
+                match a.data["gemini_attempts"].as_array().unwrap().len() {
+                    5 => return Err("UNAVAILABLE"),
+                    6 => return Ok("[]".into()),
+                    _ => {}
+                }
+            }
+            Ok(outputs.next().unwrap())
+        });
+        assert!(outputs.next().is_none());
+        assert_eq!(audit.data["gemini_attempts"][2]["outcome"], "REJECTED");
+        let attempts = &audit.data["gemini_attempts"];
+        assert_eq!(attempts[4]["outcome"], "UNAVAILABLE");
+        assert_eq!(attempts[5]["outcome"], "INVALID_REVIEW");
+        assert_eq!(attempts[4]["prompt_sha256"], attempts[6]["prompt_sha256"]);
+        assert_ne!(attempts[4]["model"], attempts[6]["model"]);
+        assert_eq!(result.is_err(), final_code == "BASE");
+        if let Ok(content) = result {
+            assert!(content.starts_with("재생성 [자료 1]"));
+            assert_eq!(
+                content.contains("〔원문 검증 대기〕"),
+                final_code == "PENDING"
+            );
+        }
+        for name in ["manifest.json", "run.log"] {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
+}
 // 한 시나리오의 시도 결과와 실제 manifest를 반환합니다.
 fn scenario(outputs: Vec<Result<String, &'static str>>) -> (bool, Value) {
     // 같은 프로세스의 각 실행을 구분합니다.
