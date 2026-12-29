@@ -48,6 +48,52 @@ fn quantitative_regression() {
         assert_eq!(r["status"], expected, "{src} / {claim} {r}")
     }
 }
+
+#[test]
+fn excitation_level_is_not_the_peak_frequency() {
+    let r = check(
+        "Frequency fell to 0.70 Hz.",
+        "최대 수준의 여진 후 0.70 Hz [논문 1]\n| 주파수 0.70 Hz [논문 1] |",
+    );
+    assert_eq!(r["tables"]["pending"], 0);
+    assert_eq!(r["tables"]["compared"], 1);
+    assert_eq!(
+        check("Frequency fell to 0.70 Hz.", "최대 0.70 Hz [논문 1]")["status"],
+        "PENDING"
+    );
+}
+
+#[test]
+fn table_pairs_are_scoped() {
+    let src = "Average operational energy reduction 84.7%";
+    for (term, expected) in [
+        ("평균 84.7%", 0),
+        ("최대 84.7%", 1),
+        ("84.7%", 1),
+        ("평균 87.4%", 1),
+    ] {
+        let r = check(
+            src,
+            &format!("운영 에너지 평균 84.7% [논문 1]\n|운영 에너지 {term} [논문 1]|"),
+        );
+        assert_eq!(r["tables"]["compared"], 1);
+        assert_eq!(r["tables"]["pending"], expected, "{r}");
+    }
+    let mut p = papers(src);
+    p.extend(papers(src));
+    let r = scan(
+        "운영 에너지 평균 84.7% [논문 1]\n|운영 에너지 평균 84.7% [논문 2]|",
+        &p,
+        false,
+        &Evidence::new(&p),
+    );
+    assert_eq!(r["tables"]["compared"], 0);
+    let r = check(
+        "GWP 50%",
+        "GWP 40% [논문 1]\nGWP 50% [논문 1]\n| GWP 50% [논문 1] |",
+    );
+    assert_eq!(r["tables"]["unpaired"], 1);
+}
 #[test]
 fn compound_and_coordinates() {
     let mut p = papers("PPD 3%");

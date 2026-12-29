@@ -95,7 +95,14 @@ fn context(s: &str, start: usize) -> (&str, &'static str) {
     let stat = STAT
         .find_iter(left)
         .last()
-        .filter(|m| left[m.end()..].chars().count() <= 55 && !left[m.end()..].contains('%'))
+        .filter(|m| {
+            let gap = &left[m.end()..];
+            gap.chars().count() <= 55
+                && !gap.contains(['%', '→'])
+                && !gap.contains("수준의")
+                && !gap.contains("level event")
+                && !gap.contains(|x: char| x.is_ascii_digit())
+        })
         .map(|m| match m.as_str().to_lowercase().as_str() {
             "average" | "mean" | "평균" => "mean",
             "minimum" | "min" | "min." | "최소" => "min",

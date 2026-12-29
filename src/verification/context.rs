@@ -95,8 +95,7 @@ pub(super) fn review(s: &str, ids: &[usize], papers: &[Paper]) -> Vec<Value> {
             &c,
             &["실측", "관측됐다", "관측되었", "실제 조사", "실제로 나타"],
         ) && !any(&c, &["모의", "실험과", "예측", "시뮬레이션", "아니", "않"])
-        {
-            if !any(
+            && !any(
                 &src,
                 &[
                     "measured",
@@ -106,19 +105,19 @@ pub(super) fn review(s: &str, ids: &[usize], papers: &[Paper]) -> Vec<Value> {
                     "실측",
                     "관측",
                 ],
-            ) {
-                flag(
-                    "SIMULATION_AS_OBSERVATION",
-                    &[
-                        "simulation",
-                        "simulated",
-                        "projected",
-                        "시뮬레이션",
-                        "모의실험",
-                    ],
-                    false,
-                );
-            }
+            )
+        {
+            flag(
+                "SIMULATION_AS_OBSERVATION",
+                &[
+                    "simulation",
+                    "simulated",
+                    "projected",
+                    "시뮬레이션",
+                    "모의실험",
+                ],
+                false,
+            );
         }
         if any(&c, &["전세", "jeonse"])
             && c.contains('%')

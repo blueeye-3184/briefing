@@ -1,6 +1,7 @@
 //! 원문과 초안을 입력으로 받는 결정론적 검토. 네트워크와 게시를 수행하지 않는다.
 mod context;
 mod quantity;
+mod tables;
 use crate::academic::Paper;
 use quantity::{Quantity, compare, compatible, extract};
 use regex::Regex;
@@ -83,6 +84,9 @@ fn decide<'a>(
             return ("PENDING", "MULTIPLE_SOURCES", None);
         }
         if let Some(hit) = hits.first() {
+            if !q.statistic.is_empty() && hits.iter().all(|(_, v)| v.statistic.is_empty()) {
+                return ("PENDING", "STATISTIC_UNCONFIRMED", Some(**hit));
+            }
             return (
                 if wanted == "MATCH" { "PASS" } else { "WARNING" },
                 wanted,
@@ -123,6 +127,7 @@ fn spans(line: &str) -> Vec<(usize, &str)> {
 }
 pub fn scan(body: &str, papers: &[Paper], wed: bool, e: &Evidence) -> Value {
     let mut rows = Vec::new();
+    let mut entries = Vec::new();
     for (i, line) in body.lines().enumerate() {
         for (offset, s) in spans(line) {
             let ids = match citations(s, wed, papers.len()) {
@@ -142,11 +147,29 @@ pub fn scan(body: &str, papers: &[Paper], wed: bool, e: &Evidence) -> Value {
                 let source = matched.map(
                     |(n, v)| json!({"number":n,"doi":papers[n-1].doi,"start":v.start,"end":v.end}),
                 );
-                rows.push(json!({"line":i+1,"offset":offset+q.start,"claim":q,"status":status,"reason":reason,"sources":ids,"evidence":source}));
+                let table = line.trim_start().starts_with('|');
+                rows.push(json!({"kind":"quantity","table":table,"line":i+1,"offset":offset+q.start,"claim":q,"status":status,"reason":reason,"sources":ids,"evidence":source}));
+                if let Some(n) = matched
+                    .map(|(n, _)| n)
+                    .or_else(|| if ids.len() == 1 { Some(ids[0]) } else { None })
+                {
+                    entries.push(tables::Entry {
+                        line: i + 1,
+                        source: n,
+                        anchor: matched
+                            .filter(|_| status == "PASS" || status == "WARNING")
+                            .map(|(_, v)| v.start),
+                        table,
+                        q,
+                    });
+                }
             }
         }
     }
-    summarize(body, rows)
+    let tables = tables::crosscheck(&entries, &mut rows);
+    let mut report = summarize(body, rows);
+    report["tables"] = tables;
+    report
 }
 fn summarize(body: &str, rows: Vec<Value>) -> Value {
     let count = |s: &str| rows.iter().filter(|r| r["status"] == s).count();
