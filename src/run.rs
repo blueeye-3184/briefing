@@ -291,7 +291,7 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
     if !papers.is_empty() && audit.data["academic_search"]["status"] == "SEARCH_OK" {
         audit.stage = "PAPER_LIBRARY";
         let report = crate::library::sync(&n, date, &id, &blocks, &papers)
-            .unwrap_or_else(|_| json!({"incomplete":true,"error":"library_unavailable"}));
+            .unwrap_or_else(|e| json!({"incomplete":true,"error":e.to_string()}));
         if report["incomplete"] == true {
             println!("::warning::Paper Library 확인 필요");
         }

@@ -51,5 +51,8 @@ if [[ -n "${SLACK_WEBHOOK_URL:-}" ]]; then
     status="연결 실패"
   fi
 fi
-echo "Slack $PHASE · $status" >> "$GITHUB_STEP_SUMMARY"
+echo "Slack $PHASE · $status" | tee -a "$GITHUB_STEP_SUMMARY"
+if [[ -n "${ALERT_RECORD:-}" ]]; then
+  printf '# Slack %s · %s\n\n%s\n\n전송 결과 %s\n' "$PHASE" "$GITHUB_RUN_ID" "$message" "$status" > "$ALERT_RECORD"
+fi
 if [[ "$status" != 'HTTP 200' ]]; then echo "::warning::Slack $PHASE · $status"; fi

@@ -32,7 +32,7 @@ fn validate(data: &[u8]) -> Result<()> {
 }
 // 외부 공개 자료만 독립 클라이언트로 읽고, 리디렉션마다 목적지를 다시 확인합니다.
 pub fn download(raw: &str) -> Result<Vec<u8>> {
-    let mut url = Url::parse(raw)?;
+    let mut url = Url::parse(raw).context("주소 형식 오류")?;
     for _ in 0..4 {
         ensure!(
             url.scheme() == "https"
@@ -43,7 +43,8 @@ pub fn download(raw: &str) -> Result<Vec<u8>> {
         );
         let host = url.domain().context("domain required")?;
         let addresses: Vec<_> = (host, 443)
-            .to_socket_addrs()?
+            .to_socket_addrs()
+            .context("DNS 조회 실패")?
             .filter(|a| matches!(a.ip(),IpAddr::V4(ip) if public(ip)))
             .collect();
         ensure!(!addresses.is_empty(), "no public address");
@@ -53,12 +54,23 @@ pub fn download(raw: &str) -> Result<Vec<u8>> {
             .redirect(reqwest::redirect::Policy::none())
             .resolve_to_addrs(host, &addresses)
             .timeout(Duration::from_secs(25))
-            .connect_timeout(Duration::from_secs(6))
-            .build()?;
+            .connect_timeout(Duration::from_secs(12))
+            .user_agent("DailyBriefing/10")
+            .build()
+            .context("PDF 연결 준비 실패")?;
         let res = client
             .get(url.clone())
             .header("Accept", "application/pdf")
-            .send()?;
+            .send()
+            .map_err(|e| {
+                anyhow::anyhow!(if e.is_timeout() {
+                    "PDF 수신 시간 초과"
+                } else if e.is_connect() {
+                    "PDF 연결 실패"
+                } else {
+                    "PDF 요청 실패"
+                })
+            })?;
         if res.status().is_redirection() {
             url = url.join(
                 res.headers()
@@ -69,11 +81,19 @@ pub fn download(raw: &str) -> Result<Vec<u8>> {
             continue;
         }
         ensure!(
-            res.status().as_u16() == 200 && res.content_length().is_none_or(|n| n <= MAX as u64),
-            "PDF response"
+            res.status().as_u16() == 200,
+            "PDF HTTP {}",
+            res.status().as_u16()
+        );
+        ensure!(
+            res.content_length().is_none_or(|n| n <= MAX as u64),
+            "20MiB 초과"
         );
         let mut data = Vec::new();
-        res.take(MAX as u64 + 1).read_to_end(&mut data)?;
+        res.take(MAX as u64 + 1)
+            .read_to_end(&mut data)
+            .context("PDF 전송 중단")?;
+        ensure!(data.len() <= MAX, "20MiB 초과");
         validate(&data)?;
         return Ok(data);
     }

@@ -137,6 +137,7 @@ fn upsert(
     p: &Paper,
     page: &str,
     date: &ReportDate,
+    events: &mut Vec<Value>,
 ) -> Result<&'static str> {
     let doi = p.doi.to_lowercase();
     let query = response(
@@ -172,10 +173,15 @@ fn upsert(
         status = "link_only";
         if let Some(url) = p.pdf_url.as_deref().filter(|_| eligible(&p.oa_license)) {
             status = "check_pdf";
-            if let Ok(data) = pdf::download(url) {
+            let downloaded = pdf::download(url).inspect_err(|e| {
+                events.push(
+                    json!({"stage":"PDF_DOWNLOAD","at":crate::audit::now(),"detail":e.to_string()}),
+                )
+            });
+            if let Ok(data) = downloaded {
                 let hash = format!("{:x}", Sha256::digest(&data));
                 let name = format!("{}-{}.pdf", p.year.unwrap_or_default(), &hash[..16]);
-                if let Ok(upload_id) = upload(n, data, &name) {
+                if let Ok(upload_id) = upload(n, data, &name).inspect_err(|e|events.push(json!({"stage":"NOTION_UPLOAD","at":crate::audit::now(),"detail":e.to_string()}))) {
                     props["원문 PDF"] = json!({"files":[{"name":name,"type":"file_upload","file_upload":{"id":upload_id}}]});
                     props["SHA256"] = json!({"rich_text":text(&hash)});
                     digest = Some(hash);
@@ -253,14 +259,18 @@ pub fn sync(
         if !dois.remove(&p.doi.to_lowercase()) {
             continue;
         }
-        let status = match upsert(n, &source, p, page, date) {
+        let mut events = Vec::new();
+        let status = match upsert(n, &source, p, page, date, &mut events) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("::warning::Paper Library {}", e);
+                events.push(
+                    json!({"stage":"NOTION_ROW","at":crate::audit::now(),"detail":e.to_string()}),
+                );
                 "failed"
             }
         };
-        results.push(json!({"doi":p.doi,"status":status}));
+        results.push(json!({"doi":p.doi,"status":status,"events":events}));
     }
     let incomplete = !dois.is_empty()
         || results

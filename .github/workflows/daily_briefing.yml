@@ -31,13 +31,34 @@ jobs:
         with:
           fetch-depth: 1
       - name: Verify and build
+        shell: bash
         run: |
-          cargo fmt --check
-          bash tests/notify.sh
-          cargo clippy --all-targets --locked -- -D warnings
-          cargo test --locked
-          cargo build --locked --release
-          git diff --check
+          failed=0
+          echo "# Rust 검증 · $GITHUB_RUN_ID / $GITHUB_RUN_ATTEMPT" > verification.md
+          check() {
+            local code=0
+            echo "## $(date -u +%FT%TZ) · $*" >> verification.md
+            echo '~~~text' >> verification.md
+            "$@" 2>&1 | tee -a verification.md || code=$?
+            echo '~~~' >> verification.md
+            echo "종료 코드 $code" >> verification.md
+            echo "- $* · 종료 코드 $code" >> "$GITHUB_STEP_SUMMARY"
+            if (( code != 0 )); then failed=1; fi
+          }
+          check cargo fmt --check
+          check bash tests/notify.sh
+          check cargo clippy --all-targets --locked -- -D warnings
+          check cargo test --locked
+          check cargo build --locked --release
+          check git diff --check
+          exit "$failed"
+      - name: Save verification record
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: verification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: verification.md
+          if-no-files-found: warn
       - name: Store tested executable
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -118,12 +139,26 @@ jobs:
         id: summary
         if: always()
         run: |
+          mkdir -p artifacts
+          echo "# 브리핑 운영 시험 · $GITHUB_RUN_ID / $GITHUB_RUN_ATTEMPT" > artifacts/operation.md
           if [[ -s artifacts/manifest.json ]]; then
+            jq -r '
+              "- 대상일 \(.run.report_date) · \(.run.status) · Notion \(.notion.status)",
+              "- OpenAlex 429 \(.academic_search.openalex.rate_limited_count // 0)회 · Crossref 429 \(.academic_search.crossref.rate_limited_count // 0)회",
+              (if .failure then "- 실패 \(.failure.stage) · \(.failure.safe_message)" else empty end),
+              "## Gemini 요청",
+              (.gemini_attempts[]? | "- \(.started_at) · \(.model) · \(.attempt_type) · \(.outcome) · \(.elapsed_seconds)초"),
+              "## 논문 보관",
+              (if .paper_library.error then "- \(.paper_library.error)" else empty end),
+              (.paper_library.items[]? | "- \(.doi) · \(.status)", (.events[]? | "  - \(.at) · \(.stage) · \(.detail)"))
+            ' artifacts/manifest.json >> artifacts/operation.md
             jq -r '"detail=" + ([.run.status, (.failure.stage // empty), (if .paper_library then (if .paper_library.incomplete then "논문 DB 확인 필요" else "논문 DB 확인 완료" end) else empty end)] | join(" · "))' artifacts/manifest.json >> "$GITHUB_OUTPUT"
             jq -r 'select(.paper_library) | "Paper Library · \(.paper_library.items // [] | group_by(.status) | map({key:.[0].status,value:length}) | from_entries | tojson) · 미일치 \(.paper_library.unmatched // 0)"' artifacts/manifest.json >> "$GITHUB_STEP_SUMMARY"
             jq -r '.academic_search | select(.openalex) | "OpenAlex 429 \(.openalex.rate_limited_count)회 · Crossref 429 \(.crossref.rate_limited_count)회 · 캐시 \(.openalex.cache_hits + .crossref.cache_hits)건 · 이전 검색 재사용 \(.openalex.fallback_hits)건 · 분류 \(.grades|tojson)"' artifacts/manifest.json >> "$GITHUB_STEP_SUMMARY"
             jq -r 'if .schedule then "대상일 \(.run.report_date) · 예약 \(.schedule.due_at) · 생성 지연 \(.schedule.delay_seconds)초 · 전날 \(.schedule.previous_status // "미확인")" else empty end' artifacts/manifest.json >> "$GITHUB_STEP_SUMMARY"
             jq -r '[.run.topic, .run.status, .academic_search.status, .notion.status, (.failure.stage // "")] | join(" · ")' artifacts/manifest.json >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '실행 기록 생성 전 중단됐습니다. Actions 작업 로그를 확인하세요.' >> artifacts/operation.md
           fi
       - name: Upload run evidence
         if: always()
@@ -132,6 +167,7 @@ jobs:
           name: briefing-run-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             artifacts/run.log
+            artifacts/operation.md
             artifacts/manifest.json
             artifacts/paper-review-*.json
           if-no-files-found: warn
@@ -152,10 +188,17 @@ jobs:
       - name: Slack start
         env:
           PHASE: start
+          ALERT_RECORD: slack-start.md
           REPORT_DATE: ${{ inputs.report_date }}
           GH_TOKEN: ${{ github.token }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
         run: bash .github/scripts/notify.sh
+      - name: Save start alert result
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: slack-start-${{ github.run_id }}-${{ github.run_attempt }}
+          path: slack-start.md
 
   notify_finish:
     needs: [test, briefing]
@@ -174,6 +217,7 @@ jobs:
       - name: Slack finish
         env:
           PHASE: finish
+          ALERT_RECORD: slack-finish.md
           BUILD: ${{ needs.test.result }}
           PUBLISH: ${{ needs.briefing.result }}
           DETAIL: ${{ needs.briefing.outputs.detail }}
@@ -181,3 +225,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
         run: bash .github/scripts/notify.sh
+      - name: Save end alert result
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: slack-finish-${{ github.run_id }}-${{ github.run_attempt }}
+          path: slack-finish.md
