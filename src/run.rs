@@ -18,7 +18,7 @@ fn setting(name: &str) -> Result<String> {
         .with_context(|| format!("필수 설정 누락 {name}"))
 }
 // 조회와 게시가 동일한 연결 설정을 사용합니다.
-fn http() -> Result<Client> {
+pub(crate) fn http() -> Result<Client> {
     // HTTPS 연결 수립과 응답 대기에 상한을 둡니다.
     Ok(Client::builder()
         .https_only(true)
@@ -29,13 +29,18 @@ fn http() -> Result<Client> {
         .build()?)
 }
 // Notion 조회 전용 명령도 동일한 게시 위치를 사용합니다.
-fn publisher(client: &Client) -> Result<Publisher<'_>> {
+pub(crate) fn publisher(client: &Client) -> Result<Publisher<'_>> {
     // 키와 부모 페이지의 설정 여부를 확인합니다.
     Ok(Publisher {
         client,
         key: setting("NOTION_TOKEN")?,
         parent: setting("PARENT_PAGE_ID")?,
     })
+}
+pub fn sources(date: &ReportDate) -> Result<()> {
+    let log = crate::supplement::collect(&http()?, date)?;
+    println!("{}", serde_json::to_string_pretty(&log)?);
+    Ok(())
 }
 // 게시 키나 Gemini 없이 수집 결과만 확인합니다.
 pub fn papers(date: &ReportDate) -> Result<()> {
@@ -265,6 +270,22 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
             "검색 제한으로 최대 {hours}시간 전에 수집한 OpenAlex 결과를 함께 사용했습니다.\n\n{content}"
         );
     }
+    audit.stage = "SUPPLEMENT";
+    audit.log("공식 자료 및 뉴스 조회")?;
+    match crate::supplement::collect(&client, date) {
+        Ok(log) => {
+            let section = crate::supplement::render(&log);
+            let appended = !section.is_empty()
+                && crate::notion::blocks(&format!("{content}{section}")).is_ok();
+            if appended {
+                content.push_str(&section);
+            }
+            audit.data["supplement"] = json!({"appended":appended,"official":log["official"].as_array().map(Vec::len),"news":log["news"].as_array().map(Vec::len),
+                "providers":log["providers"],"feeds":log["feeds"],"deficits":log["deficits"]});
+        }
+        Err(_) => audit.data["supplement"] = json!({"error":"collection_failed"}),
+    }
+    audit.stage = "NOTION_RENDER";
     // 보고서 길이와 공급자 품질 상태를 기록합니다.
     audit.data["report"] = json!({"body_length":content.chars().count(),"quality_state":if degraded{"DEGRADED"}else{"NORMAL"}});
     // 게시 변환 전에 생성 완료를 기록합니다.

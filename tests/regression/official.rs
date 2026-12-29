@@ -63,3 +63,20 @@ fn source_boundaries() {
     // 연월 형식의 통계 기준일을 보존합니다.
     assert_eq!(parse_date("202603").unwrap().to_string(), "2026-03-01");
 }
+#[test]
+fn current_notice_links() {
+    let html =
+        include_str!("../fixtures/board_fixture.html").replace("href=", "href=\"#\" data-action=");
+    assert_eq!(parse(4, &html).unwrap().len(), 2);
+    let kict = r#"<div id="listView"><ul><li class="title"><a href="/board.es?list_no=321" title="건축 신기술">자료</a></li><li aria-title="작성일자">2026-12-29</li></ul></div>"#;
+    let rows = parse(8, kict).unwrap();
+    assert!(rows[0].url.contains("act=view&list_no=321"));
+    assert_eq!(rows[0].title, "건축 신기술");
+    assert!(
+        parse(
+            8,
+            &kict.replace("/board.es", "https://example.org/board.es")
+        )
+        .is_err()
+    );
+}

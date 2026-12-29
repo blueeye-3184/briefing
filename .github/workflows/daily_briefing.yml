@@ -119,6 +119,10 @@ jobs:
           PARENT_PAGE_ID: ${{ secrets.PARENT_PAGE_ID }}
           OPENALEX_MAILTO: ${{ secrets.OPENALEX_MAILTO || 'blueeye.research@gmail.com' }}
           OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
+          KCI_API_KEY: ${{ secrets.KCI_API_KEY }}
+          KOSIS_API_KEY: ${{ secrets.KOSIS_API_KEY }}
+          REB_API_KEY: ${{ secrets.REB_API_KEY }}
+          DATA_GO_KR_API_KEY: ${{ secrets.DATA_GO_KR_API_KEY }}
           BRIEFING_WORKFLOW_SLACK: '1'
         run: |
           if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
@@ -146,6 +150,8 @@ jobs:
               "- 대상일 \(.run.report_date) · \(.run.status) · Notion \(.notion.status)",
               "- OpenAlex 429 \(.academic_search.openalex.rate_limited_count // 0)회 · Crossref 429 \(.academic_search.crossref.rate_limited_count // 0)회",
               (if .failure then "- 실패 \(.failure.stage) · \(.failure.safe_message)" else empty end),
+              (if .academic_search.discovery then "- 추가 검색 \(.academic_search.discovery|tojson)", (.academic_search.queries[]? | "- \(.source) · \(.count // "검색 실패") · 이전 결과 재사용 \(.fallback)") else empty end),
+              (if .supplement then "- 공식 자료 및 RSS \(.supplement|tojson)" else empty end),
               "## Gemini 요청",
               (.gemini_attempts[]? | "- \(.started_at) · \(.model) · \(.attempt_type) · \(.outcome) · \(.elapsed_seconds)초"),
               "## 논문 보관",
@@ -170,6 +176,7 @@ jobs:
             artifacts/operation.md
             artifacts/manifest.json
             artifacts/paper-review-*.json
+            artifacts/sources-*.json
           if-no-files-found: warn
 
   notify_start:

@@ -6,11 +6,15 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     // 운영 명령과 검증용 명령을 명시적으로 선택합니다.
     match args.as_slice() {
+        [cmd, month] if cmd == "monthly-preview" || cmd == "monthly" => {
+            monthly::run(month, cmd == "monthly")?
+        }
         // 문서 동기화와 빌드 검사를 수행합니다.
         [cmd] if cmd == "pre-push" => maintenance::pre_push()?,
         // 릴리스 옵션은 기존 도구와 같은 이름을 사용합니다.
         [cmd, rest @ ..] if cmd == "release" => maintenance::release(rest)?,
         [cmd, date] if cmd == "papers" => run::papers(&schedule::ReportDate::parse(date)?)?,
+        [cmd, date] if cmd == "sources" => run::sources(&schedule::ReportDate::parse(date)?)?,
         [cmd, date] if cmd == "library" => run::library(&schedule::ReportDate::parse(date)?)?,
         // 요일별 공식 1차 자료를 독립적으로 검증합니다.
         [cmd, date] if cmd == "official" => println!(
@@ -34,17 +38,19 @@ fn main() -> anyhow::Result<()> {
         [cmd, date] if cmd == "inspect" => run::inspect(&schedule::ReportDate::parse(date)?)?,
         // 지원하지 않는 명령은 오류로 반환합니다.
         _ => anyhow::bail!(
-            "사용법: daily-briefing run [YYYY-MM-DD] | scheduled RFC3339 | title/inspect/preview/papers/library YYYY-MM-DD"
+            "사용법: daily-briefing run [YYYY-MM-DD] | scheduled RFC3339 | title/inspect/preview/papers/library/sources YYYY-MM-DD | monthly-preview/monthly YYYY-MM"
         ),
     }
     // 정상 종료를 운영체제에 전달합니다.
     Ok(())
 }
 // 요일별 주제와 날짜 폴더 규칙을 불러옵니다.
+mod monthly;
 mod schedule;
 // 학술 DB 조회·교차 검증을 담당합니다.
 mod academic;
 mod library;
+mod supplement;
 // 실행 상태와 단계별 로그를 기록합니다.
 mod audit;
 // 기존 Gemini 생성 공급자를 사용합니다.

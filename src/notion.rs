@@ -266,7 +266,7 @@ impl Publisher<'_> {
         Ok(())
     }
     // 주어진 부모에서 같은 제목의 페이지 한 건만 허용합니다.
-    fn find(&self, parent: &str, title: &str) -> Result<Option<String>> {
+    pub(crate) fn find(&self, parent: &str, title: &str) -> Result<Option<String>> {
         // 검색은 지정한 부모 계층 안에서만 수행합니다.
         let ids: Vec<_> = self
             .children(parent)?
@@ -280,7 +280,7 @@ impl Publisher<'_> {
         Ok(ids.into_iter().next())
     }
     // 페이지 생성 요청은 한 번만 보내 응답 유실 시 중복 생성을 막습니다.
-    fn create(&self, parent: &str, title: &str, children: &[Value]) -> Result<String> {
+    pub(crate) fn create(&self, parent: &str, title: &str, children: &[Value]) -> Result<String> {
         // 제목과 본문을 동일한 생성 요청에 포함합니다.
         let body = json!({"parent":{"page_id":parent},"properties":{"title":{"title":[{"text":{"content":title}}]}},"children":children});
         // HTTP 성공 및 반환 ID를 모두 확인합니다.
@@ -357,7 +357,7 @@ pub fn body_digest(blocks: &[Value]) -> Result<String> {
     ))
 }
 
-fn verify_readback(expected: &[Value], actual: &[Value]) -> Result<()> {
+pub(crate) fn verify_readback(expected: &[Value], actual: &[Value]) -> Result<()> {
     ensure!(
         actual.len() == expected.len(),
         "Notion 게시 후 블록 수 불일치 (기대 {}, 실제 {})",
@@ -428,7 +428,7 @@ pub(crate) fn signature(v: &Value) -> (String, Vec<(String, Option<String>)>) {
     (kind.into(), parts)
 }
 // 부분 작성 페이지에 성공 표시를 붙이지 않도록 구조와 출처를 확인합니다.
-fn verify_existing(items: &[Value]) -> Result<()> {
+pub(crate) fn verify_existing(items: &[Value]) -> Result<()> {
     // 본문과 출처를 정확히 구분할 수 있는 고정 머리글을 찾습니다.
     let find = |s: &str| {
         ["참고문헌", "기술 자료", "DEFICIT REPORT"]

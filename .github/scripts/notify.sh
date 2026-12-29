@@ -5,7 +5,21 @@ export TZ=KST-9
 now=$(date +%s)
 mode=수동
 timing=""
-if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+if [[ -n "${MONTH:-}" ]]; then
+  [[ "$MONTH" =~ ^[0-9]{4}-(0[1-9]|1[0-2])$ ]] || exit 1
+  if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+    mode=예약
+    if [[ "$PHASE" == start ]]; then
+      due=$(date -d "$(date -d "$MONTH-01 +1 month" +%Y-%m)-02 10:37:00" +%s)
+      delay=$((now-due))
+      timing=" · 예약 10:37 · 지연 $((delay/60))분 $((delay%60))초"
+      if (( delay >= 900 )); then
+        timing=" · ⚠️ 15분 이상 지연$timing"
+        echo "::warning::월간 브리핑$timing"
+      fi
+    fi
+  fi
+elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
   mode=예약
   created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at 2>/dev/null || true)
   if [[ -n "$created" ]]; then
@@ -26,6 +40,7 @@ if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
 fi
 if [[ -z "${REPORT_DATE:-}" ]]; then REPORT_DATE=$(date +%F); fi
 if [[ ! "$REPORT_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then REPORT_DATE="날짜 확인 필요"; fi
+if [[ -n "${MONTH:-}" ]]; then REPORT_DATE="$MONTH 월간"; fi
 if [[ "$PHASE" == start ]]; then
   result="▶ 시작"
 elif [[ "$BUILD" == cancelled || "$PUBLISH" == cancelled ]]; then

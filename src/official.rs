@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use crate::schedule::ReportDate;
 
 // 공급자 식별자, 기관 이름, 조회 주소를 개별 항목으로 유지합니다.
-const SOURCES: [(&str, &str, &str); 8] = [
+const SOURCES: [(&str, &str, &str); 9] = [
     // 국가통계포털의 주택 관련 공식 통계입니다.
     (
         "kosis_official_api",
@@ -41,19 +41,19 @@ const SOURCES: [(&str, &str, &str); 8] = [
     (
         "molit_official_rss",
         "국토교통부",
-        "https://www.molit.go.kr/USR/p_etc_rsssvc/m_123/ers.jsp",
+        "https://www.molit.go.kr/dev/board/board_rss.jsp?rss_id=NEWS",
     ),
     // 구미시 고시 목록입니다.
     (
         "gumi_official_notice",
         "구미시",
-        "https://www.gumi.go.kr/portal/saeol/gosiList.do",
+        "https://www.gumi.go.kr/portal/saeol/gosi/list.do?mid=0401040000&seCode=01",
     ),
     // 김천시 고시 목록입니다.
     (
         "gimcheon_official_notice",
         "김천시",
-        "https://www.gc.go.kr/portal/saeol/gosiList.do",
+        "https://www.gc.go.kr/portal/saeol/gosi/list.do?mId=1202180100",
     ),
     // IRIS의 상세 공고를 조회합니다.
     (
@@ -66,6 +66,11 @@ const SOURCES: [(&str, &str, &str); 8] = [
         "kaia_official_announcement",
         "국토교통과학기술진흥원",
         "https://www.kaia.re.kr/portal/sub.do?m=010201",
+    ),
+    (
+        "kict_press",
+        "한국건설기술연구원",
+        "https://www.kict.re.kr/board.es?bid=pressrls&mid=a10501050000",
     ),
 ];
 // 도메인 자체 또는 점으로 구분되는 하위 도메인만 일치합니다.
@@ -124,11 +129,21 @@ fn board(body: &str, base: &str) -> Result<Vec<Value>> {
             .map(|el| el.text().collect::<String>().trim().to_owned())
             .collect();
         // 날짜 없는 행을 공식 일자로 추정하지 않습니다.
-        let Some(date) = cells.iter().find(|t| parse_date(t).is_some()) else {
+        let Some(date) = cells
+            .iter()
+            .find(|t| t.len() >= 8 && parse_date(t).is_some())
+        else {
             continue;
         };
         // 절대 상세 링크와 게시물 정보를 보관합니다.
-        items.push(json!({"ancmId":cells.first(),"ancmNm":a.text().collect::<String>().trim(),"ancmDe":date,"department":cells.get(2),"url":base.join(a.value().attr("href").unwrap())?.as_str(),"detail_verified":false}));
+        let href = a
+            .attr("data-action")
+            .or_else(|| a.attr("href"))
+            .unwrap_or("");
+        if href.starts_with('#') || href.is_empty() {
+            continue;
+        }
+        items.push(json!({"ancmId":cells.first(),"ancmNm":a.text().collect::<String>().trim(),"ancmDe":date,"department":cells.get(2),"url":base.join(href)?.as_str(),"detail_verified":false}));
     }
     // 구조가 없는 오류 페이지를 정상 빈 결과로 처리하지 않습니다.
     ensure!(
@@ -141,7 +156,7 @@ fn board(body: &str, base: &str) -> Result<Vec<Value>> {
     Ok(items)
 }
 // 연·월 단위 통계와 시간대를 가진 공고 날짜를 지원합니다.
-fn parse_date(raw: &str) -> Option<NaiveDate> {
+pub(crate) fn parse_date(raw: &str) -> Option<NaiveDate> {
     // RFC 형식에 시간대가 있으면 한국 날짜로 변환합니다.
     if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw)
         .or_else(|_| chrono::DateTime::parse_from_rfc2822(raw))
@@ -172,6 +187,48 @@ fn parse_date(raw: &str) -> Option<NaiveDate> {
 fn parse(index: usize, body: &str) -> Result<Vec<Candidate>> {
     // 공급자의 코드·이름·URL을 읽습니다.
     let (provider, publisher, base) = SOURCES[index];
+    if index == 8 {
+        let html = scraper::Html::parse_document(body);
+        let rows = scraper::Selector::parse("#listView > ul").unwrap();
+        let links = scraper::Selector::parse("li.title a[href]").unwrap();
+        let dates = scraper::Selector::parse("li[aria-title='작성일자']").unwrap();
+        let mut out = Vec::new();
+        for row in html.select(&rows) {
+            let (Some(a), Some(dt)) = (row.select(&links).next(), row.select(&dates).next()) else {
+                continue;
+            };
+            let mut url = Url::parse(base)?.join(a.attr("href").unwrap())?;
+            let Some(id) = url
+                .query_pairs()
+                .find(|(k, _)| k == "list_no")
+                .map(|(_, v)| v.into_owned())
+            else {
+                continue;
+            };
+            if url.host_str() != Some("www.kict.re.kr") || !id.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            url.set_query(None);
+            url.query_pairs_mut().extend_pairs([
+                ("mid", "a10501050000"),
+                ("bid", "pressrls"),
+                ("act", "view"),
+                ("list_no", &id),
+            ]);
+            let title = a.attr("title").unwrap_or("").trim().to_string();
+            out.push(Candidate {
+                title: title.clone(),
+                url: url.into(),
+                date: dt.text().collect::<String>().trim().into(),
+                excerpt: title,
+                kind: "press",
+                metadata: json!({}),
+                id: format!("kict_{id}"),
+            });
+        }
+        ensure!(!out.is_empty(), "KICT 목록 형식 확인 필요");
+        return Ok(out);
+    }
     // 국토부 RSS는 상세 URL과 실제 게시일을 보존합니다.
     if index == 3 {
         // XML 파싱 오류는 수집 장애로 처리합니다.
@@ -190,7 +247,11 @@ fn parse(index: usize, body: &str) -> Result<Vec<Candidate>> {
                         .to_string()
                 };
                 // 자료 식별에는 상세 URL을 사용합니다.
-                let url = val("link");
+                let url = val("link").trim().replacen(
+                    "http://www.molit.go.kr/",
+                    "https://www.molit.go.kr/",
+                    1,
+                );
                 // 보도자료를 정책 자료로 분류합니다.
                 Candidate {
                     title: val("title"),
@@ -347,12 +408,17 @@ fn parse(index: usize, body: &str) -> Result<Vec<Candidate>> {
     Ok(out)
 }
 // 네트워크 요청은 허용한 HTTPS 도메인에서만 수행합니다.
-fn fetch(index: usize, date: &ReportDate, allowed: &[String]) -> Result<String> {
+fn fetch(
+    index: usize,
+    date: &ReportDate,
+    allowed: &[String],
+    deadline: std::time::Instant,
+) -> Result<String> {
     // 프록시·리디렉션을 통한 도메인 이탈을 방지합니다.
     let client = Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(20))
+        .timeout(std::time::Duration::from_secs(10))
         .build()?;
     // 기관별 고정 API 주소입니다.
     let mut url = Url::parse(SOURCES[index].2)?;
@@ -363,8 +429,9 @@ fn fetch(index: usize, date: &ReportDate, allowed: &[String]) -> Result<String> 
         (2, "DATA_GO_KR_API_KEY", "serviceKey"),
     ] {
         if i == index {
-            url.query_pairs_mut()
-                .append_pair(param, &std::env::var(name).context("기관 API 키 누락")?);
+            let key = std::env::var(name).context("기관 API 키 누락")?;
+            ensure!(!key.trim().is_empty(), "기관 API 키 누락");
+            url.query_pairs_mut().append_pair(param, key.trim());
         }
     }
     // 기간이 있는 통계는 복구 대상 날짜의 월을 조회합니다.
@@ -390,6 +457,10 @@ fn fetch(index: usize, date: &ReportDate, allowed: &[String]) -> Result<String> 
     }
     // 리디렉션마다 허용 도메인을 다시 검증합니다.
     for _ in 0..6 {
+        ensure!(
+            std::time::Instant::now() < deadline,
+            "공식 자료 조회 시간 초과"
+        );
         // 호스트 경계를 기준으로 검사합니다.
         ensure!(
             url.scheme() == "https"
@@ -404,17 +475,17 @@ fn fetch(index: usize, date: &ReportDate, allowed: &[String]) -> Result<String> 
             .send()
             .map_err(|_| anyhow::anyhow!("기관 접속 실패"))?;
         // 일시적인 서버 오류나 호출 제한을 제한된 횟수만 재시도합니다.
-        for attempt in 0..2 {
-            if response.status().as_u16() != 429 && !response.status().is_server_error() {
-                break;
-            }
+        if response.status().as_u16() == 429 || response.status().is_server_error() {
             let secs = response
                 .headers()
                 .get("Retry-After")
                 .and_then(|h| h.to_str().ok())
                 .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(2 << attempt)
-                .min(30);
+                .unwrap_or(2);
+            ensure!(
+                secs <= 4 && std::time::Instant::now() < deadline,
+                "기관 재시도 대기 초과"
+            );
             std::thread::sleep(std::time::Duration::from_secs(secs));
             response = client
                 .get(url.clone())
@@ -471,6 +542,7 @@ pub fn collect(date: &ReportDate) -> Result<Value> {
     let (mut ids, mut urls) = (HashSet::new(), HashSet::new());
     // 오류 이후 다른 기관은 계속 확인합니다.
     let mut failures = 0;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
     // 지원하는 기관만 호출합니다.
     for (i, (name, publisher, url)) in SOURCES.iter().enumerate() {
         // 해당 요일에 허용되는 기관 도메인인가 확인합니다.
@@ -485,11 +557,19 @@ pub fn collect(date: &ReportDate) -> Result<Value> {
             continue;
         }
         // 수집·스키마 실패가 정상 빈 결과로 집계되지 않게 합니다.
-        let items = match fetch(i, date, &allowed).and_then(|body| parse(i, &body)) {
+        let items = match fetch(i, date, &allowed, deadline).and_then(|body| parse(i, &body)) {
             Ok(v) => v,
-            Err(_) => {
+            Err(e) => {
                 failures += 1;
-                results.push(json!({"provider_id":name,"candidates":[],"rejection_counts":{"provider_error":1}}));
+                let reason = if e.is::<reqwest::Error>() {
+                    "기관 응답 오류".to_owned()
+                } else {
+                    crate::audit::redact(&e.to_string())
+                        .chars()
+                        .take(90)
+                        .collect()
+                };
+                results.push(json!({"provider_id":name,"reason":reason,"candidates":[],"rejection_counts":{"provider_error":1}}));
                 continue;
             }
         };
