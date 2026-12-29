@@ -1,0 +1,86 @@
+[
+ [
+  "critical",
+  "REFERENCE",
+  "The 6% decrease was relative to concrete, not steel.",
+  "강재 대비 6%가 줄었다.",
+  "콘크리트 대비 6%가 줄었다."
+ ],
+ [
+  "critical",
+  "RELATIVE",
+  "The loss fell from 50% to 40%.",
+  "손실률은 상대적으로 10% 감소했다.",
+  "손실률은 10%p 감소했다."
+ ],
+ [
+  "critical",
+  "DENOMINATOR",
+  "In a subset of 25 valid runs, 20 succeeded. A further 10 were excluded.",
+  "전체 35건 중 80%가 성공했다.",
+  "유효한 25건 중 80%가 성공했다."
+ ],
+ [
+  "critical",
+  "DIRECTION",
+  "During winter, heating demand increased by 9%.",
+  "겨울 난방 수요는 9% 감소했다.",
+  "겨울 난방 수요는 9% 증가했다."
+ ],
+ [
+  "critical",
+  "TIME",
+  "The peak load of 120 kW was measured over two hours.",
+  "2시간 동안 최대 부하는 120 kWh였다.",
+  "2시간 동안 최대 부하는 120 kW였다."
+ ],
+ [
+  "critical",
+  "MEDIAN",
+  "Median response time was 61 ms. The mean was 85 ms.",
+  "평균 응답 시간은 61 ms였다.",
+  "중앙값은 61 ms, 평균은 85 ms였다."
+ ],
+ [
+  "general",
+  "EXCLUSION",
+  "The study excluded all buildings taller than 30 m.",
+  "높이 30 m 초과 건물도 조사했다.",
+  "높이 30 m 초과 건물은 연구에서 제외했다."
+ ],
+ [
+  "general",
+  "GENERALIZATION",
+  "Five coastal houses were sampled. Inland results are not available.",
+  "내륙에서도 같은 결과를 관측했다.",
+  "해안 주택 다섯 채를 조사했고 내륙 자료는 없다."
+ ],
+ [
+  "general",
+  "HYPOTHESIS",
+  "The authors propose a future experiment on vibrations.",
+  "진동 실험을 수행했다.",
+  "향후 진동 실험을 제안했다."
+ ],
+ [
+  "general",
+  "INTERVAL",
+  "The confidence interval was 11–15%. The point estimate was 13%.",
+  "점 추정치는 15%다.",
+  "점 추정치는 13%다."
+ ],
+ [
+  "general",
+  "TEMPERATURE",
+  "The test ran at 20 °C under dry conditions only.",
+  "습한 조건에서 20 °C로 시험했다.",
+  "건조한 조건에서만 20 °C로 시험했다."
+ ],
+ [
+  "general",
+  "MODEL_LIMIT",
+  "Modelled indoor temperature was 25 °C; there were no field measurements.",
+  "실내 온도 25 °C를 현장에서 측정했다.",
+  "실내 온도 모형값은 25 °C였다."
+ ]
+]

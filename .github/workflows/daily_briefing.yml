@@ -84,7 +84,7 @@ jobs:
       detail: ${{ steps.summary.outputs.detail }}
     needs: test
     if: >-
-      ${{ needs.test.result == 'success' &&
+      ${{ !cancelled() && needs.test.result == 'success' &&
           (github.event_name == 'schedule' ||
            (github.event_name == 'workflow_dispatch' &&
             github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) }}
@@ -176,6 +176,8 @@ jobs:
             jq -r '
               "- 대상일 \(.run.report_date) · \(.run.status) · Notion \(.notion.status)",
               (if .verification then "- 검증 \(.verification.status) · 정량 일치 \(.verification.pass)건 · 경고 \(.verification.warnings)건 · 오류 \(.verification.errors)건 · 대기 \(.verification.pending_lines)줄 · 의미 \(.verification.semantic)" else empty end),
+              (if .verification then "- 수치 인용 \(.verification.quality.linked)/\(.verification.quality.quantities) · 근거 위치 \(.verification.quality.located) · 표 비교 \(.verification.table_compared) · PDF 색인 \(.verification.pdf_indexed)편" else empty end),
+              (if .semantic_review.reviewer_model then "- 작성 \(.semantic_review.author_model) · 검토 \(.semantic_review.reviewer_model)" else empty end),
               "- OpenAlex 429 \(.academic_search.openalex.rate_limited_count // 0)회 · Crossref 429 \(.academic_search.crossref.rate_limited_count // 0)회",
               (if .failure then "- 실패 \(.failure.stage) · \(.failure.safe_message)" else empty end),
               (if .academic_search.discovery then "- 추가 검색 \(.academic_search.discovery|tojson)", (.academic_search.queries[]? | "- \(.source) · \(.count // "검색 실패") · 이전 결과 재사용 \(.fallback)") else empty end),

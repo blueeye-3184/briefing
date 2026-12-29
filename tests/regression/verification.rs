@@ -50,6 +50,54 @@ fn quantitative_regression() {
 }
 
 #[test]
+fn citations_scoped_to_indented_bullet() {
+    let result = check(
+        "GWP 12%",
+        "*   **결과 [논문 1]**:\n    GWP 12%.\n    GWP 99%.\n새 문단 GWP 12%.\n    GWP 12%.",
+    );
+    let x = &result["items"];
+    assert_eq!(x[0]["inherited_from"], 1);
+    assert_eq!(x[0]["status"], "PASS");
+    assert_eq!(x[1]["status"], "PENDING");
+    assert_eq!(x[2]["reason"], "NO_CITATION");
+    assert_eq!(x[3]["reason"], "NO_CITATION");
+}
+
+#[test]
+fn change_baseline_and_denominator() {
+    for (src, bad, good) in [
+        (
+            "Loss fell from 50% to 40%.",
+            "상대적으로 10% 감소",
+            "10%p 감소",
+        ),
+        (
+            "Loss fell from 70% to 35%.",
+            "상대적으로 35% 감소",
+            "상대적으로 50% 감소",
+        ),
+        (
+            "Of 50 valid samples, 40 succeeded.",
+            "전체 60건 중 80% 성공",
+            "유효한 50건 중 80% 성공",
+        ),
+        (
+            "A reduction relative to steel, not concrete.",
+            "콘크리트 대비 감소",
+            "강재 대비 감소",
+        ),
+    ] {
+        let bad = check(src, &format!("{bad} [논문 1]"));
+        assert_eq!(bad["status"], "ERROR", "{bad}");
+        let ok = check(src, &format!("{good} [논문 1]"));
+        assert!(
+            matches!(ok["status"].as_str(), Some("PASS" | "NO_CLAIMS")),
+            "{ok}"
+        );
+    }
+}
+
+#[test]
 fn grade_requires_bound_evidence() {
     let p = papers("PPD 10.93%.");
     let pdf = json!({"status":"INDEXED","doi":p[0].doi,"sha256":"example","pages":[{"page":14,"quantities":extract("PPD 10.93%")}]});

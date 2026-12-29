@@ -53,6 +53,15 @@ impl Audit {
             ));
         }
         let quality = &q["quality"];
+        if let Some(reviewer) = ai["reviewer_model"].as_str() {
+            md.push_str(&format!(
+                "\n작성 모델 {} · 검토 모델 {} · 검토 대상 {}줄\n",
+                ai["author_model"].as_str().unwrap_or("-"),
+                reviewer,
+                ai["reviewed_lines"]
+            ));
+        }
+        md.push_str(&format!("\n상위 소제목의 인용을 연결한 수치는 {}건이다. 직접 인용과 구분해 inherited_from 필드에 소제목 줄 번호를 남겼다.\n",quality["inherited"]));
         md.push_str(&format!("\n## 근거 확인 수준\n\n대상 수치 {}건 중 인용 연결 {}건, 근거 위치 연결 {}건, PDF 위치 후보 {}건이다. PDF 색인 {}편.\n\n항목별 등급 {}\n\n본문·표 대조 {}건 중 대기 {}건, 연결 보류 {}건이다.\n",quality["quantities"],quality["linked"],quality["located"],quality["pdf_candidate_items"],indexed,quality["grades"],q["tables"]["compared"],q["tables"]["pending"],q["tables"]["unpaired"]));
         if status != "CHECKING" {
             let snapshot = json!({"summary":summary,"quantitative":q,"semantic":ai});

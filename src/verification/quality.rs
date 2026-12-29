@@ -50,7 +50,11 @@ fn summarize(report: &mut Value) {
             json!((10000. * n as f64 / numbers.len() as f64).round() / 100.)
         }
     };
-    report["quality"] = json!({"grades":counts,"quantities":numbers.len(),"linked":cited,"located":located,
+    let inherited = numbers
+        .iter()
+        .filter(|r| r["inherited_from"].is_number())
+        .count();
+    report["quality"] = json!({"grades":counts,"quantities":numbers.len(),"linked":cited,"inherited":inherited,"located":located,
         "linked_pct":rate(cited),"located_pct":rate(located),"pdf_candidate_items":indexed});
 }
 

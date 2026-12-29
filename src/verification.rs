@@ -1,7 +1,10 @@
 //! 원문과 초안을 입력으로 받는 결정론적 검토. 네트워크와 게시를 수행하지 않는다.
+pub(crate) mod command;
 mod context;
+mod derived;
+pub(crate) use derived::arithmetic;
 pub(crate) mod pdf;
-pub(crate) mod quality;
+mod quality;
 mod quantity;
 mod tables;
 use crate::academic::Paper;
@@ -139,26 +142,67 @@ fn spans(line: &str) -> Vec<(usize, &str)> {
 pub fn scan(body: &str, papers: &[Paper], wed: bool, e: &Evidence) -> Value {
     let mut rows = Vec::new();
     let mut entries = Vec::new();
+    let mut heading = None;
     for (i, line) in body.lines().enumerate() {
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        let line_refs = citations(line, wed, papers.len());
+        if !trimmed.is_empty()
+            && !trimmed.starts_with('|')
+            && trimmed.trim_end().ends_with(':')
+            && ["* ", "- ", "+ "].iter().any(|x| trimmed.starts_with(x))
+            && let Ok(ids) = &line_refs
+            && ids.len() == 1
+        {
+            heading = Some((i + 1, indent, ids[0]));
+        } else if !trimmed.is_empty()
+            && (trimmed.starts_with('|')
+                || heading.is_some_and(|(_, base, id)| {
+                    indent <= base || !line_refs.as_ref().is_ok_and(|a| a.iter().all(|n| *n == id))
+                }))
+        {
+            heading = None;
+        }
         for (offset, s) in spans(line) {
-            let ids = match citations(s, wed, papers.len()) {
+            let mut ids = match citations(s, wed, papers.len()) {
                 Ok(ids) => ids,
                 Err(reason) => {
                     rows.push(json!({"line":i+1,"offset":offset,"status":"ERROR","reason":reason,"sources":[]}));
                     continue;
                 }
             };
+            let prior = rows.len();
+            let scope = heading.filter(|(h, _, _)| *h < i + 1 && ids.is_empty());
+            if let Some((_, _, n)) = scope {
+                ids.push(n)
+            }
             for mut finding in context::review(s, &ids, papers) {
                 finding["line"] = json!(i + 1);
                 finding["offset"] = json!(offset);
                 rows.push(finding);
             }
             for q in extract(s) {
+                let table = line.trim_start().starts_with('|');
+                if let Some(mut item) = derived::compare(&q, s, &ids, papers) {
+                    item["kind"] = json!("quantity");
+                    item["table"] = json!(table);
+                    item["claim"] = json!(q);
+                    item["line"] = json!(i + 1);
+                    item["offset"] = json!(offset + q.start);
+                    rows.push(item);
+                    entries.push(tables::Entry {
+                        line: i + 1,
+                        table,
+                        source: ids[0],
+                        q,
+                        anchor: None,
+                    });
+                    continue;
+                }
                 let (status, reason, matched) = decide(&q, &ids, e);
                 let source = matched.map(
                     |(n, v)| json!({"number":n,"doi":papers[n-1].doi,"start":v.start,"end":v.end}),
                 );
-                let table = line.trim_start().starts_with('|');
                 rows.push(json!({"kind":"quantity","table":table,"line":i+1,"offset":offset+q.start,"claim":q,"status":status,"reason":reason,"sources":ids,"evidence":source}));
                 if let Some(n) = matched
                     .map(|(n, _)| n)
@@ -173,6 +217,14 @@ pub fn scan(body: &str, papers: &[Paper], wed: bool, e: &Evidence) -> Value {
                         table,
                         q,
                     });
+                }
+            }
+            if let Some((h, _, _)) = scope {
+                for item in &mut rows[prior..] {
+                    item["inherited_from"] = json!(h);
+                    if item["status"] == "ERROR" {
+                        item["status"] = json!("PENDING");
+                    }
                 }
             }
         }

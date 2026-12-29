@@ -5,13 +5,13 @@ use std::sync::LazyLock;
 
 static VALUE: LazyLock<Regex> = LazyLock::new(|| {
     let n = r"[−+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?";
-    Regex::new(&format!(r"(?i)(?P<lo>{n})\s*(?:(?:%\s*)?(?:~|–|—|-|∼|～|\bto\b)\s*(?P<hi>{n})\s*)?(?P<unit>%\s*(?:포인트|p\b)|%p|percentage points?\b|%|percent\b|퍼센트포인트|퍼센트|(?:t|톤)\s*[- ]?\s*(?:co[₂2]|c\b|이산화탄소)|kg\b|kg|tonnes?\b|tons?\b|t\b|톤|buildings?\b|개\s*건물|동의\s*건물|건물|articles?\b|papers?\b|studies\b|편|mpa|kwh|hz|°\s*c|℃|μm|mm\b|ms\b|㎡|m²|times\b|배)")).unwrap()
+    Regex::new(&format!(r"(?i)(?P<lo>{n})\s*(?:(?:%\s*)?(?:~|–|—|-|∼|～|\bto\b)\s*(?P<hi>{n})\s*)?(?P<unit>%\s*(?:포인트|p\b)|%p|percentage points?\b|%|percent\b|퍼센트포인트|퍼센트|(?:t|톤)\s*[- ]?\s*(?:co[₂2]|c(?-u:\b)|이산화탄소)|kg\b|kg|tonnes?\b|tons?\b|t(?-u:\b)|톤|buildings?\b|개\s*건물|동의\s*건물|건물|articles?\b|papers?\b|studies\b|편|mpa|kwh|kw|hz|°\s*c|℃|μm|mm(?-u:\b)|ms(?-u:\b)|㎡|m²|times\b|배)")).unwrap()
 });
 static RATIO: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"([0-9]{1,8})\s*/\s*([0-9]{1,8})").unwrap());
 static STAT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)average|mean\b|평균|maximum|max\.?\b|up to|최대|minimum|min\.?\b|최소|median|중앙값",
+        r"(?i)average|mean\b|평균|maximum|peak\b|max\.?\b|up to|최대|minimum|min\.?\b|최소|median|중앙값",
     )
     .unwrap()
 });
@@ -51,6 +51,7 @@ pub fn metric(s: &str) -> &'static str {
     let s = s.to_lowercase();
     let mut best = None;
     for (key, terms) in [
+        ("SAMPLE_MASS", &["sample mass", "시료 질량"][..]),
         ("CEMENT", &["cement", "시멘트"][..]),
         ("EMISSIONS", &["emissions", "배출량"][..]),
         ("PPD", &["ppd", "불만족률"][..]),
@@ -149,7 +150,7 @@ pub fn extract(s: &str) -> Vec<Quantity> {
             && let Some(denom) = rest.split([' ', ',', '.', ')', ';', '|', '\n']).next()
         {
             unit.push('/');
-            unit.push_str(denom)
+            unit.extend(denom.chars().take(20))
         }
         let metric = if unit == "배" && c["unit"].eq_ignore_ascii_case("times") {
             let noun = right

@@ -1,4 +1,5 @@
 // 모델과 연결하지 않고 폴백·축약·실행 기록을 검증합니다.
+pub(crate) mod evaluation;
 pub(crate) mod gate;
 #[cfg(test)]
 #[path = "../tests/regression/gemini.rs"]
@@ -60,7 +61,7 @@ fn generate_with(
     // 자료 배열을 운영 템플릿에 적용합니다.
     let mut prompt = prompt(&templates, date.day().1, papers, degraded, wed);
     if !papers.is_empty() {
-        prompt.push_str("\n표의 각 행에도 본문과 같은 인용 번호, 지표, 측정 조건과 비교 대상을 적으십시오. 서술형 문헌고찰과 메타 분석을 구분하고 가능성을 확정 원인으로 바꾸지 마십시오.");
+        prompt.push_str("\n표의 각 행에도 본문과 같은 인용 번호, 지표, 측정 조건과 비교 대상을 적으십시오. 소제목이나 문단 끝에만 인용하지 말고 수치가 있는 각 문장의 마침표 앞에 출처를 적으십시오. 서술형 문헌고찰과 메타 분석을 구분하고 가능성을 확정 원인으로 바꾸지 마십시오.");
         prompt.push_str("\n초록의 수치와 단위(%와 %p, t-C와 tCO₂), 분모, 평균·최댓값, 비교 기준, 표본과 연구 조건을 보존하십시오. 시뮬레이션을 관측으로, 상관관계를 인과로 단정하지 마십시오. 불확실한 결과는 생략하고 실무 제안은 명시하십시오.");
         let noun = if wed { "자료" } else { "논문" };
         prompt.push_str(&format!("\n각 연구 결과 바로 뒤에 [{noun} 1] 형식으로 실제 입력 번호를 붙이십시오. 복수 근거는 [{noun} 1, 2]처럼 표시하십시오. 초록에 없는 수치·쪽·표 번호를 만들지 말고 해석과 검증 대기 사항을 구분하십시오."));

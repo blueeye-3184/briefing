@@ -28,6 +28,18 @@ pub(super) fn review(s: &str, ids: &[usize], papers: &[Paper]) -> Vec<Value> {
                 );
             }
         };
+        for (kor, en) in [
+            ("강재", "steel"),
+            ("콘크리트", "concrete"),
+            ("목재", "timber"),
+        ] {
+            if c.contains(&format!("{kor} 대비")) && src.contains("relative to") {
+                let excluded = format!(", not {en}");
+                if src.contains(&excluded) {
+                    flag("COMPARATOR", &[&excluded], true);
+                }
+            }
+        }
         let qualified = any(
             &c,
             &[

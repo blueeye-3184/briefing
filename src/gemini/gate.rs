@@ -4,8 +4,8 @@ use crate::verification::{Evidence, scan};
 use std::collections::BTreeSet;
 
 pub(super) struct Gate<'a> {
-    pub papers: &'a [Paper],
-    pub wed: bool,
+    papers: &'a [Paper],
+    wed: bool,
     evidence: Evidence,
     rejected: bool,
 }
@@ -45,14 +45,11 @@ impl<'a> Gate<'a> {
                 audit.data["semantic_review"] = json!({"status":"NO_SOURCES"});
             } else {
                 audit.stage = "SEMANTIC_REVIEW";
-                if let Err(e) = semantic::review(
-                    body,
-                    self.papers,
-                    &MODELS[model_index..],
-                    deadline,
-                    audit,
-                    request,
-                ) {
+                let reviewers = semantic::reviewers(MODELS[model_index]);
+                audit.data["author_model"] = json!(MODELS[model_index]);
+                if let Err(e) =
+                    semantic::review(body, self.papers, &reviewers, deadline, audit, request)
+                {
                     audit.record_review("BLOCKED")?;
                     return Err(e);
                 }
