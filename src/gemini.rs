@@ -52,7 +52,13 @@ fn generate_with(
     // 수요일에는 학술 논문 외의 기술자료도 포함합니다.
     let wed = date.day().0 == "수요일";
     // 자료 배열을 운영 템플릿에 적용합니다.
-    let prompt = prompt(&templates, date.day().1, papers, degraded, wed);
+    let mut prompt = prompt(&templates, date.day().1, papers, degraded, wed);
+    if !papers.is_empty() {
+        let noun = if wed { "자료" } else { "논문" };
+        prompt.push_str(&format!("\n각 연구 결과 바로 뒤에 [{noun} 1] 형식으로 실제 입력 번호를 붙이십시오. 복수 근거는 [{noun} 1, 2]처럼 표시하십시오. 초록에 없는 수치·쪽·표 번호를 만들지 말고 해석과 검증 대기 사항을 구분하십시오."));
+    }
+    use sha2::{Digest, Sha256};
+    audit.data["input_prompt_sha256"] = json!(format!("{:x}", Sha256::digest(prompt.as_bytes())));
     // 운영 작업 시간 중 게시를 위한 시간을 별도로 남깁니다.
     let deadline = Instant::now() + Duration::from_secs(600);
     // 일시적 실패만 다음 모델로 넘깁니다.

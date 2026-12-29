@@ -1,5 +1,6 @@
 //! 일일 브리핑에서 실제로 인용한 DOI만 별도 Notion 데이터베이스에 보관합니다.
 mod pdf;
+pub mod recovery;
 #[cfg(test)]
 #[path = "../tests/regression/library.rs"]
 mod regression;
@@ -104,20 +105,46 @@ fn update_links(props: &Value, page: &str, date: &ReportDate) -> Result<Value> {
     let existing = props["관련 브리핑"]["rich_text"]
         .as_array()
         .context("브리핑 필드 누락")?;
-    if !existing
+    let target = link(page, date);
+    if let Some(found) = existing
         .iter()
-        .any(|r| r["text"]["link"]["url"] == link(page, date)["text"]["link"]["url"])
+        .find(|r| r["text"]["link"]["url"] == target["text"]["link"]["url"])
     {
+        ensure!(
+            found["text"]["content"] == target["text"]["content"],
+            "브리핑 날짜 불일치"
+        );
+    } else {
         ensure!(existing.len() < 99, "브리핑 연결 한도");
         let mut links = Vec::new();
+        let mut insert_at = None;
         for r in existing {
             ensure!(r["type"] == "text", "기존 링크 수동 확인 필요");
-            links.push(json!({"type":"text","text":r["text"],"annotations":r["annotations"]}));
+            if let Some(value) = r["text"]["content"].as_str()
+                && r["text"]["link"]["url"].is_string()
+                && let Ok(previous) = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+            {
+                ensure!(previous != date.0, "같은 날짜의 다른 브리핑 확인 필요");
+                if previous > date.0 && insert_at.is_none() {
+                    insert_at = Some(links.len());
+                }
+            }
+            let mut node = json!({"type":"text","text":r["text"]});
+            if let Some(annotations) = r.get("annotations") {
+                node["annotations"] = annotations.clone();
+            }
+            links.push(node);
         }
-        if !links.is_empty() {
-            links.push(json!({"text":{"content":" · "}}));
+        let separator = json!({"type":"text","text":{"content":" · "}});
+        if let Some(pos) = insert_at {
+            links.insert(pos, separator);
+            links.insert(pos, target);
+        } else {
+            if !links.is_empty() {
+                links.push(separator);
+            }
+            links.push(target);
         }
-        links.push(link(page, date));
         changes["관련 브리핑"] = json!({"rich_text":links});
     }
     let tags = props["연구 주제"]["multi_select"]
@@ -152,9 +179,17 @@ fn upsert(
         let files = props["원문 PDF"]["files"]
             .as_array()
             .context("파일 필드 누락")?;
+        ensure!(
+            !files.is_empty() || props["SHA256"]["rich_text"] == json!([]),
+            "기존 PDF 해시가 있으나 첨부가 없어 수동 확인 필요"
+        );
         let id = row["id"].as_str().context("기존 ID 누락")?;
         if !files.is_empty() && changes == json!({}) {
-            return Ok("existing");
+            return Ok(if props["보관 상태"]["select"]["name"] == "첨부 완료" {
+                "existing"
+            } else {
+                "check_pdf"
+            });
         }
         (Some((id, !files.is_empty())), changes)
     } else {
@@ -167,7 +202,13 @@ fn upsert(
         "출처 URL":{"url":p.oa_url},"라이선스":{"rich_text":text(&p.oa_license)}}),
         )
     };
-    let mut status = "existing";
+    let mut status = if existing.is_some_and(|(_, has)| has)
+        && items[0]["properties"]["보관 상태"]["select"]["name"] != "첨부 완료"
+    {
+        "check_pdf"
+    } else {
+        "existing"
+    };
     let mut digest = None;
     if !existing.is_some_and(|(_, has)| has) {
         status = "link_only";
@@ -180,18 +221,19 @@ fn upsert(
             });
             if let Ok(data) = downloaded {
                 let hash = format!("{:x}", Sha256::digest(&data));
+                let size = data.len();
+                events.push(json!({"stage":"PDF_SOURCE","at":crate::audit::now(),"size_bytes":size,"sha256":hash,"detail":"원본 크기 및 해시 기록"}));
                 let name = format!("{}-{}.pdf", p.year.unwrap_or_default(), &hash[..16]);
                 if let Ok(upload_id) = upload(n, data, &name).inspect_err(|e|events.push(json!({"stage":"NOTION_UPLOAD","at":crate::audit::now(),"detail":e.to_string()}))) {
                     props["원문 PDF"] = json!({"files":[{"name":name,"type":"file_upload","file_upload":{"id":upload_id}}]});
                     props["SHA256"] = json!({"rich_text":text(&hash)});
-                    digest = Some(hash);
+                    digest = Some((hash,size));
                     status = "attached";
                 }
             }
         }
         let label = match status {
-            "attached" => "첨부 완료",
-            "check_pdf" => "확인 필요",
+            "attached" | "check_pdf" => "확인 필요",
             _ => "링크만",
         };
         props["보관 상태"] = json!({"select":{"name":label}});
@@ -218,14 +260,51 @@ fn upsert(
         actual["DOI"]["url"] == doi && update_links(actual, page, date)? == json!({}),
         "등록 재조회 불일치"
     );
-    if let Some(hash) = digest {
-        ensure!(
-            actual["원문 PDF"]["files"][0]["type"] == "file"
-                && actual["SHA256"]["rich_text"][0]["plain_text"] == hash,
-            "첨부 검증 실패"
-        );
+    if let Some((hash, size)) = digest {
+        verify_attachment(actual, &doi, size, &hash)?;
+        mark_attached(n, id)?;
+        events.push(json!({"stage":"PDF_READBACK","at":crate::audit::now(),"size_bytes":size,"sha256":hash,"detail":"첨부 크기 및 해시 일치"}));
     }
     Ok(status)
+}
+
+fn mark_attached(n: &Publisher<'_>, id: &str) -> Result<()> {
+    let result = response(request(n, Method::PATCH, &format!("pages/{id}")).json(
+        &json!({"properties":{
+            "보관 상태":{"select":{"name":"첨부 완료"}}
+        }}),
+    ))?;
+    ensure!(
+        result["properties"]["보관 상태"]["select"]["name"] == "첨부 완료",
+        "상태 재확인 필요"
+    );
+    Ok(())
+}
+
+fn verify_attachment(actual: &Value, doi: &str, size: usize, hash: &str) -> Result<()> {
+    ensure!(
+        actual["DOI"]["url"] == doi
+            && actual["원문 PDF"]["files"]
+                .as_array()
+                .is_some_and(|a| a.len() == 1)
+            && actual["원문 PDF"]["files"][0]["type"] == "file"
+            && actual["SHA256"]["rich_text"][0]["plain_text"] == hash,
+        "첨부 검증 실패"
+    );
+    let url = actual["원문 PDF"]["files"][0]["file"]["url"]
+        .as_str()
+        .context("첨부 주소 누락")?;
+    let saved = pdf::download(url).map_err(|_| anyhow::anyhow!("첨부 PDF 재다운로드 실패"))?;
+    verify_bytes(&saved, size, hash)
+}
+
+fn verify_bytes(saved: &[u8], size: usize, hash: &str) -> Result<()> {
+    ensure!(saved.len() == size, "첨부 PDF 크기 불일치");
+    ensure!(
+        format!("{:x}", Sha256::digest(saved)) == hash,
+        "첨부 PDF SHA-256 불일치"
+    );
+    Ok(())
 }
 
 pub(crate) fn citations(blocks: &[Value]) -> HashSet<String> {
@@ -238,6 +317,8 @@ pub(crate) fn citations(blocks: &[Value]) -> HashSet<String> {
                     .iter()
                     .any(|(s, _)| s.contains("참고문헌") || s.contains("기술 자료"))
         })
+        .skip(1)
+        .take_while(|b| b["type"] != "divider" && b["type"] != "heading_2")
         .flat_map(|b| signature(b).1)
         .filter_map(|(_, url)| url)
         .filter(|u| u.starts_with("https://doi.org/"))

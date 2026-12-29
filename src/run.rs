@@ -233,29 +233,14 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
     audit.stage = "ACADEMIC_SEARCH";
     // 시작 시각을 기록합니다.
     audit.log("학술 검색 시작")?;
-    // 수요일의 공개 기술자료 조건을 적용합니다.
-    let wed = date.day().0 == "수요일";
     // OpenAlex와 Crossref 교차 검증을 수행합니다.
-    let (mut papers, mut metrics, mut degraded) =
-        crate::academic::search(&client, date, Selection::Daily)?;
+    let (papers, metrics, degraded) = crate::academic::search(&client, date, Selection::Daily)?;
     // 공급자 실패와 진짜 검색 결과 0건을 분리합니다.
     let unavailable = matches!(
         metrics["status"].as_str(),
         Some("OPENALEX_RATE_LIMITED" | "PROVIDER_UNAVAILABLE")
     );
-    // 운영 정책에서 지정한 수요일 대체 자료를 사용합니다.
-    if papers.is_empty() && wed && unavailable {
-        // 기존 대체 목록의 서지정보를 그대로 복원합니다.
-        papers = serde_json::from_str(include_str!("../resources/wednesday-materials.json"))?;
-        // 대체 자료 사용을 표시합니다.
-        degraded = true;
-        // 게시되는 실제 자료 수를 기록합니다.
-        metrics["citation_history"]["not_seen"] = serde_json::Value::Null;
-        metrics["citation_history"]["status"] = json!("fixed_materials");
-        metrics["eligible_paper_count"] = json!(papers.len());
-        // 운영자에게 대체 경로 진입을 알립니다.
-        audit.log("수요일 지정 자료 적용")?;
-    }
+    // DOI를 확인하지 못한 고정 자료는 장애 시에도 검증 근거로 사용하지 않습니다.
     // 자료 수집 결과를 생성 전에 저장합니다.
     audit.data["academic_search"] = metrics;
     // 실패해도 검색 지표가 산출물에 남습니다.
@@ -319,6 +304,14 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
     audit.save()?;
     // Notion 전송 전 상한과 본문 구조를 확인합니다.
     let blocks = crate::notion::blocks(&content)?;
+    let trace = crate::trace::record(&blocks, &papers, date.day().0 == "수요일");
+    if let Some(issues) = trace["issues"].as_array()
+        && !issues.is_empty()
+    {
+        println!("::warning::인용 연결 검토 {}건", issues.len());
+    }
+    audit.data["traceability"] = trace;
+    audit.save()?;
     // 게시가 꺼진 검증 실행이면 결과만 저장합니다.
     let Some(n) = notion else {
         std::fs::write("artifacts/preview.md", content)?;

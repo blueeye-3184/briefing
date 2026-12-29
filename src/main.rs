@@ -6,6 +6,9 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     // 운영 명령과 검증용 명령을 명시적으로 선택합니다.
     match args.as_slice() {
+        [cmd, doi, url, sha] if cmd == "attach-reviewed" => {
+            library::recovery::attach(doi, url, sha)?
+        }
         [cmd, month] if cmd == "monthly-preview" || cmd == "monthly" => {
             monthly::run(month, cmd == "monthly")?
         }
@@ -55,6 +58,7 @@ mod library;
 mod supplement;
 // 실행 상태와 단계별 로그를 기록합니다.
 mod audit;
+mod trace;
 // 기존 Gemini 생성 공급자를 사용합니다.
 mod gemini;
 // Markdown 변환과 중복 없는 게시를 담당합니다.
