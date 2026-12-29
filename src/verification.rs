@@ -1,0 +1,155 @@
+//! 원문과 초안을 입력으로 받는 결정론적 검토. 네트워크와 게시를 수행하지 않는다.
+mod quantity;
+use crate::academic::Paper;
+use quantity::{Quantity, compare, compatible, extract};
+use regex::Regex;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeSet, sync::LazyLock};
+
+static CITE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[(논문|자료)\s*([^\]\n]*)\]").unwrap());
+static SENTENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!?]\s+").unwrap());
+
+pub fn hash(s: &str) -> String {
+    format!("{:x}", Sha256::digest(s.as_bytes()))
+}
+pub struct Evidence {
+    pub sources: Vec<Vec<Quantity>>,
+    pub index: Value,
+}
+impl Evidence {
+    pub fn new(papers: &[Paper]) -> Self {
+        let sources: Vec<_> = papers.iter().map(|p| extract(&p.summary)).collect();
+        let index=json!(papers.iter().enumerate().map(|(i,p)|json!({"number":i+1,"doi":p.doi,"abstract_sha256":hash(&p.summary),"quantities":sources[i]})).collect::<Vec<_>>());
+        Self { sources, index }
+    }
+}
+fn citations(s: &str, wed: bool, count: usize) -> Result<Vec<usize>, &'static str> {
+    let mut ids = BTreeSet::new();
+    let label = if wed { "자료" } else { "논문" };
+    for m in CITE.captures_iter(s) {
+        if &m[1] != label {
+            return Err("LABEL");
+        }
+        for part in m[2].split(',') {
+            let n = part
+                .trim()
+                .trim_start_matches(label)
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| "CITATION_SYNTAX")?;
+            if n == 0 || n > count {
+                return Err("CITATION_NUMBER");
+            }
+            ids.insert(n);
+        }
+    }
+    Ok(ids.into_iter().collect())
+}
+fn decide<'a>(
+    q: &Quantity,
+    ids: &[usize],
+    e: &'a Evidence,
+) -> (&'static str, &'static str, Option<(usize, &'a Quantity)>) {
+    if ids.is_empty() {
+        return ("PENDING", "NO_CITATION", None);
+    }
+    let mut candidates = Vec::new();
+    for &n in ids {
+        for v in &e.sources[n - 1] {
+            if compatible(v, q)
+                && (q.metric.is_empty() || v.metric.is_empty() || v.metric == q.metric)
+            {
+                candidates.push((n, v));
+            }
+        }
+    }
+    // 같은 수치가 다른 맥락에서도 등장하면 단일 지표의 오타로 단정하지 않는다.
+    let possible_match = ids
+        .iter()
+        .flat_map(|n| &e.sources[n - 1])
+        .any(|v| matches!(compare(v, q), "MATCH" | "ROUNDING"));
+    if !q.metric.is_empty() && candidates.iter().any(|(_, v)| v.metric == q.metric) {
+        candidates.retain(|(_, v)| v.metric == q.metric);
+    }
+    for wanted in ["MATCH", "ROUNDING"] {
+        let hits: Vec<_> = candidates
+            .iter()
+            .filter(|(_, v)| compare(v, q) == wanted)
+            .collect();
+        if hits.len() > 1 && hits.iter().any(|h| h.0 != hits[0].0) {
+            return ("PENDING", "MULTIPLE_SOURCES", None);
+        }
+        if let Some(hit) = hits.first() {
+            return (
+                if wanted == "MATCH" { "PASS" } else { "WARNING" },
+                wanted,
+                Some(**hit),
+            );
+        }
+    }
+    if let [(n, v)] = candidates.as_slice()
+        && ids.len() == 1
+    {
+        let reason = compare(v, q);
+        let identified = (!q.metric.is_empty() && v.metric == q.metric)
+            || matches!(v.unit.as_str(), "buildings" | "papers" | "ratio")
+            || (q.value == v.value && matches!(reason, "UNIT" | "STATISTIC" | "RANGE"));
+        if reason != "UNKNOWN" && identified && !possible_match {
+            return ("ERROR", reason, Some((*n, v)));
+        }
+    }
+    ("PENDING", "UNRESOLVED", None)
+}
+fn spans(line: &str) -> Vec<(usize, &str)> {
+    if line.trim_start().starts_with('|') {
+        return vec![(0, line)];
+    }
+    let mut result = Vec::new();
+    let mut start = 0;
+    for m in SENTENCE.find_iter(line) {
+        if line[m.end()..].starts_with('[') && !CITE.is_match(&line[start..m.start()]) {
+            continue;
+        }
+        result.push((start, &line[start..m.end()]));
+        start = m.end();
+    }
+    if start < line.len() {
+        result.push((start, &line[start..]))
+    }
+    result
+}
+pub fn scan(body: &str, papers: &[Paper], wed: bool, e: &Evidence) -> Value {
+    let mut rows = Vec::new();
+    for (i, line) in body.lines().enumerate() {
+        for (offset, s) in spans(line) {
+            let ids = match citations(s, wed, papers.len()) {
+                Ok(ids) => ids,
+                Err(reason) => {
+                    rows.push(json!({"line":i+1,"offset":offset,"status":"ERROR","reason":reason,"sources":[]}));
+                    continue;
+                }
+            };
+            for q in extract(s) {
+                let (status, reason, matched) = decide(&q, &ids, e);
+                let source = matched.map(
+                    |(n, v)| json!({"number":n,"doi":papers[n-1].doi,"start":v.start,"end":v.end}),
+                );
+                rows.push(json!({"line":i+1,"offset":offset+q.start,"claim":q,"status":status,"reason":reason,"sources":ids,"evidence":source}));
+            }
+        }
+    }
+    summarize(body, rows)
+}
+fn summarize(body: &str, rows: Vec<Value>) -> Value {
+    let count = |s: &str| rows.iter().filter(|r| r["status"] == s).count();
+    let status = ["ERROR", "PENDING", "WARNING", "PASS"]
+        .into_iter()
+        .find(|s| count(s) > 0)
+        .unwrap_or("NO_CLAIMS");
+    json!({"body_sha256":hash(body),"status":status,"pass":count("PASS"),"errors":count("ERROR"),"pending":count("PENDING"),"warnings":count("WARNING"),"items":rows})
+}
+#[cfg(test)]
+#[path = "../tests/regression/verification.rs"]
+mod tests;

@@ -126,15 +126,6 @@ pub(super) fn assess(body: &str, response: &str) -> Result<Value, &'static str> 
     Ok(json!({"status":status,"basis":"ABSTRACT","reviewed_lines":checked,"findings":findings}))
 }
 
-pub(super) fn annotate(body: &str, verdict: &Value) -> String {
-    let mut lines: Vec<_> = body.lines().map(String::from).collect();
-    for item in verdict["findings"].as_array().unwrap() {
-        let i = item["line"].as_u64().unwrap() as usize - 1;
-        lines[i].push_str(" 〔원문 검증 대기〕");
-    }
-    lines.join("\n")
-}
-
 #[test]
 fn strict_coverage() {
     let b = "# 제목\n\n값";
@@ -148,7 +139,7 @@ fn strict_coverage() {
         assert!(assess(b, bad).is_err());
     }
     let pending = assess(b, r#"[[1,"NA"],[3,"PENDING"]]"#).unwrap();
-    assert_eq!(annotate(b, &pending), "# 제목\n\n값 〔원문 검증 대기〕");
+    assert_eq!(pending["status"], "PENDING");
     for code in ["VALUE", "BASE", "UNIT", "SCOPE", "CAUSE", "SOURCE"] {
         let decision = assess(b, &json!([[1, "PENDING"], [3, code]]).to_string()).unwrap();
         assert_eq!(decision["status"], "REJECTED");

@@ -47,7 +47,14 @@ fn review_after_condensing_and_retry_before_publication() {
                 final_code == "PENDING"
             );
         }
-        for name in ["manifest.json", "run.log"] {
+        for name in [
+            "manifest.json",
+            "run.log",
+            "evidence.json",
+            "semantic_review.json",
+            "quantitative_review.json",
+            "verification_report.md",
+        ] {
             std::fs::remove_file(dir.join(name)).unwrap();
         }
         std::fs::remove_dir(dir).unwrap();
@@ -87,6 +94,16 @@ fn scenario(outputs: Vec<Result<String, &'static str>>) -> (bool, Value) {
     // 로그 파일도 해당 테스트 소유입니다.
     std::fs::remove_file(dir.join("run.log")).unwrap();
     // 빈 테스트 폴더를 정리합니다.
+    for name in [
+        "evidence.json",
+        "semantic_review.json",
+        "quantitative_review.json",
+        "verification_report.md",
+    ] {
+        if dir.join(name).exists() {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+    }
     std::fs::remove_dir(dir).unwrap();
     // 성공 여부와 각 호출의 유형·결과를 반환합니다.
     (result.is_ok(), stored["gemini_attempts"].clone())
@@ -207,4 +224,41 @@ fn require_completed_output() {
         );
     }
     assert!(check_finish(&json!({"candidates":[{}]})).is_err());
+}
+
+#[test]
+fn quantitative_failure_precedes_model_review() {
+    let mut papers: Vec<Paper> =
+        serde_json::from_str(include_str!("../../resources/wednesday-materials.json")).unwrap();
+    papers[0].summary = "Stored 1.8 tCO₂".into();
+    let dir = std::env::temp_dir().join(format!("quantitative-test-{}", std::process::id()));
+    let date = crate::schedule::ReportDate::parse("2026-12-02").unwrap();
+    let mut audit = Audit::in_dir(&date, &dir).unwrap();
+    let result = generate_with(&date, &papers[..1], false, &mut audit, |_, _, _, a| {
+        assert_eq!(a.stage, "GEMINI_GENERATION");
+        Ok("1.8 t-C [자료 1]".into())
+    });
+    assert!(result.is_err());
+    assert_eq!(audit.data["verification"]["status"], "BLOCKED");
+    assert_eq!(
+        audit.data["verification_attempts"][0]["summary"]["status"],
+        "ERROR"
+    );
+    assert_eq!(audit.data["gemini_attempts"].as_array().unwrap().len(), 2);
+    assert!(
+        std::fs::read_to_string(dir.join("verification_report.md"))
+            .unwrap()
+            .contains("UNIT")
+    );
+    for name in [
+        "manifest.json",
+        "run.log",
+        "evidence.json",
+        "quantitative_review.json",
+        "semantic_review.json",
+        "verification_report.md",
+    ] {
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
 }

@@ -1,0 +1,80 @@
+use super::*;
+fn papers(text: &str) -> Vec<Paper> {
+    let mut p: Vec<Paper> =
+        serde_json::from_str(include_str!("../../resources/wednesday-materials.json")).unwrap();
+    p.truncate(1);
+    p[0].summary = text.to_owned();
+    p
+}
+fn check(text: &str, claim: &str) -> Value {
+    let p = papers(text);
+    scan(claim, &p, false, &Evidence::new(&p))
+}
+#[test]
+fn quantitative_regression() {
+    for (src, claim, expected) in [
+        (
+            "Average operational energy reduction 84.7%",
+            "운영 에너지 평균 84.7% [논문 1]",
+            "PASS",
+        ),
+        (
+            "Average operational energy reduction 84.7%",
+            "운영 에너지 최대 84.7% [논문 1]",
+            "ERROR",
+        ),
+        (
+            "Average operational energy reduction 84.7%",
+            "운영 에너지 평균 87.4% [논문 1]",
+            "ERROR",
+        ),
+        ("1.8 tCO₂", "1.8 t-C [논문 1]", "ERROR"),
+        ("PPD 10.93%p", "PPD 10.93% [논문 1]", "ERROR"),
+        ("GWP fell 40–60%", "GWP 40~80% [논문 1]", "ERROR"),
+        ("1,000 kg", "1 t [논문 1]", "PASS"),
+        ("37/39", "94.87% [논문 1]", "WARNING"),
+        ("37/39", "97.87% [논문 1]", "ERROR"),
+        ("12 buildings", "120개 건물 [논문 1]", "ERROR"),
+        ("84.67%", "84.7% [논문 1]", "WARNING"),
+        ("84.7%", "84.7% [논문 2]", "ERROR"),
+        ("84.7%", "84.7% [논문 0]", "ERROR"),
+        ("84.7%", "84.7% [논문 1~3]", "ERROR"),
+        ("none", "84.7% [논문 1]", "PENDING"),
+        ("84.7%", "84.7%", "PENDING"),
+        ("none", "참고 [논문 1]", "NO_CLAIMS"),
+        ("GWP 45%", "PPD 45% [논문 1]", "PENDING"),
+    ] {
+        let r = check(src, claim);
+        assert_eq!(r["status"], expected, "{src} / {claim} {r}")
+    }
+}
+#[test]
+fn compound_and_coordinates() {
+    let mut p = papers("PPD 3%");
+    p.extend(papers("한글 GWP 40–60%"));
+    let out = scan("GWP 40~60% [자료 1, 자료 2]", &p, true, &Evidence::new(&p));
+    let m = &out["items"][0]["evidence"];
+    assert_eq!(m["number"], 2);
+    assert_eq!(
+        &p[1].summary[m["start"].as_u64().unwrap() as usize..m["end"].as_u64().unwrap() as usize],
+        "40–60%"
+    );
+}
+
+#[test]
+fn cement_not_strength() {
+    let r = check(
+        "Cement at 10% gave about 2.8 times this strength but 59 times the emissions and 74% higher material cost.",
+        "황토의 강도와 내구성을 높이기 위해 시멘트를 혼합(예: 10%)할 경우 [논문 1]",
+    );
+    assert_eq!(r["status"], "PASS");
+}
+
+#[test]
+fn distinguish_strength_and_emissions() {
+    let r = check(
+        "Cement at 10% gave about 2.8 times this strength but 59 times the emissions.",
+        "시멘트 10% 시 강도 2.8배, 배출량 59배 [논문 1]",
+    );
+    assert_eq!(r["pass"], 3, "{r}");
+}

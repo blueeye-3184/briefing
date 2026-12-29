@@ -135,6 +135,14 @@ fn execute_with(
     audit.save()?;
     // 네트워크와 설정 검증을 포함한 파이프라인 결과를 수집합니다.
     let result = pipeline(date, preview, &mut audit);
+    if result.is_err()
+        && matches!(
+            audit.data["verification"]["status"].as_str(),
+            Some("ERROR" | "CHECKING")
+        )
+    {
+        audit.record_review("BLOCKED")?;
+    }
     // 오류 시에도 완료 시각을 남깁니다.
     audit.data["run"]["finished_at"] = json!(crate::audit::now());
     // 비밀 URL을 포함할 수 있는 원시 오류를 로그에 출력하지 않습니다.
