@@ -35,13 +35,17 @@ impl Audit {
             ai["status"].as_str().unwrap_or("-")
         );
         for item in q["items"].as_array().into_iter().flatten() {
+            let mut sources = item["sources"].to_string();
+            if let Some(n) = item["candidate"]["number"].as_u64() {
+                sources.push_str(&format!(" · 재확인 후보 {n}"));
+            }
             md.push_str(&format!(
                 "|{}|{}|{}|{}|{}|\n",
                 item["line"],
                 item["kind"].as_str().unwrap_or("정량"),
                 item["status"].as_str().unwrap_or("-"),
                 item["reason"].as_str().unwrap_or("-"),
-                item["sources"]
+                sources
             ));
         }
         for item in ai["findings"].as_array().into_iter().flatten() {

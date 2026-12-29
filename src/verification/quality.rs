@@ -13,6 +13,8 @@ pub(super) fn grade(report: &mut Value) {
         row["id"] = json!(hash(&format!("{body}:{}:{i}", row)));
         row["grade"] = json!(if row["status"] == "ERROR" {
             "F"
+        } else if row["kind"] == "corpus" {
+            "INPUT"
         } else if row["status"] == "PASS" || row["status"] == "WARNING" {
             "C"
         } else if row["sources"].as_array().is_some_and(|s| !s.is_empty()) {
@@ -27,7 +29,7 @@ pub(super) fn grade(report: &mut Value) {
 fn summarize(report: &mut Value) {
     let rows = report["items"].as_array().unwrap();
     let mut counts = json!({});
-    for grade in ["A", "B", "C", "D", "F", "UNLINKED"] {
+    for grade in ["A", "B", "C", "D", "F", "UNLINKED", "INPUT"] {
         counts[grade] = json!(rows.iter().filter(|r| r["grade"] == grade).count());
     }
     let numbers: Vec<_> = rows.iter().filter(|r| r["kind"] == "quantity").collect();

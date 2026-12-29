@@ -260,6 +260,21 @@ pub enum Selection<'a> {
     Daily,
     Published(&'a HashSet<String>),
 }
+// 주제 검색은 일일 실행 종류에만 의존한다. 과거 인용은 순위 계산에만 사용한다.
+fn daily_topics(mode: &Selection<'_>, day: &str) -> Option<[&'static str; 2]> {
+    if !matches!(mode, Selection::Daily) {
+        return None;
+    }
+    Some(match day {
+        "월요일" => ["구미 부동산", "김천 주택"],
+        "화요일" => ["mass timber buildings", "rammed earth"],
+        "수요일" => ["BIM automation", "generative building design"],
+        "목요일" => ["landscape design", "urban green space"],
+        "금요일" => ["건설 연구개발", "건축 기술개발"],
+        "토요일" => ["architectural practice management", "architectural firms"],
+        _ => ["building information database", "BIM data management"],
+    })
+}
 pub fn search(
     client: &Client,
     date: &crate::schedule::ReportDate,
@@ -313,16 +328,7 @@ pub fn search(
     if !ids.is_empty() {
         queries.push(("", format!("{filter},doi:{}", ids.join("|")), "DOI_batch"));
     }
-    if !history.cited.is_empty() {
-        let terms = match day {
-            "월요일" => ["구미 부동산", "김천 주택"],
-            "화요일" => ["mass timber buildings", "rammed earth"],
-            "수요일" => ["BIM automation", "generative building design"],
-            "목요일" => ["landscape design", "urban green space"],
-            "금요일" => ["건설 연구개발", "건축 기술개발"],
-            "토요일" => ["architectural practice management", "architectural firms"],
-            _ => ["building information database", "BIM data management"],
-        };
+    if let Some(terms) = daily_topics(&mode, day) {
         for term in terms {
             queries.push((
                 "",

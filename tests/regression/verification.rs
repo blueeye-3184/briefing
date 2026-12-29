@@ -50,6 +50,39 @@ fn quantitative_regression() {
 }
 
 #[test]
+fn candidate_never_substitutes_cited_source() {
+    let mut p = papers("The ratios were 0.92 and 2.10.");
+    p.extend(papers("The DIF was 1.35."));
+    let check = |b: &str| {
+        let r = scan(b, &p, false, &Evidence::new(&p));
+        r["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["reason"] == "OTHER_SOURCE_PAIR")
+            .cloned()
+    };
+    let alt = check("[논문 2]의 결과는 0.92와 2.1배였다.").unwrap();
+    assert_eq!(alt["candidate"]["number"], 1);
+    assert_eq!(alt["sources"], json!([2]));
+    assert_eq!(alt["status"], "PENDING");
+    assert!(check("0.92와 2.10배 [논문 1, 2]").is_none());
+    assert!(check("0.92와 0.920 [논문 2]").is_none());
+    assert!(check("0.92와 2.10 [논문 1]").is_none());
+}
+#[test]
+fn corpus_count_is_separate() {
+    let r = check("text", "본 브리핑은 논문 1편을 검토했다.");
+    assert_eq!(r["quality"]["quantities"], 0);
+    assert_eq!(r["quality"]["grades"]["INPUT"], 1);
+    assert_eq!(check("text", "제공된 5편의 초록")["status"], "PENDING");
+    assert_eq!(
+        check("text", "논문 1편에 따르면")["items"][0]["grade"],
+        "UNLINKED"
+    );
+}
+
+#[test]
 fn citations_scoped_to_indented_bullet() {
     let result = check(
         "GWP 12%",
