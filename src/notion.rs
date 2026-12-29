@@ -23,6 +23,23 @@ fn text(value: &str) -> Value {
     json!({"type":"text","text":{"content":value}})
 }
 // 링크를 잃지 않고 텍스트를 rich_text 배열로 바꿉니다.
+fn inline_text(nodes: &mut Vec<Value>, line: &str) {
+    static STRONG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\*\*([^*\n]+)\*\*").unwrap());
+    let mut start = 0;
+    for pair in STRONG.captures_iter(line) {
+        let span = pair.get(0).unwrap();
+        if span.start() > start {
+            nodes.push(text(&line[start..span.start()]));
+        }
+        let mut node = text(&pair[1]);
+        node["annotations"] = json!({"bold":true});
+        nodes.push(node);
+        start = span.end();
+    }
+    if start < line.len() {
+        nodes.push(text(&line[start..]));
+    }
+}
 fn rich(line: &str) -> Vec<Value> {
     // 현재까지 소비한 UTF-8 바이트 위치입니다.
     let mut pos = 0;
@@ -34,7 +51,7 @@ fn rich(line: &str) -> Vec<Value> {
         let span = link.get(0).unwrap();
         // 링크 앞의 본문을 보존합니다.
         if pos < span.start() {
-            nodes.push(text(&line[pos..span.start()]));
+            inline_text(&mut nodes, &line[pos..span.start()]);
         }
         // Notion hyperlink 구조를 사용합니다.
         nodes.push(json!({"type":"text","text":{"content":&link[1],"link":{"url":&link[2]}}}));
@@ -43,7 +60,7 @@ fn rich(line: &str) -> Vec<Value> {
     }
     // 마지막 링크 뒤에 남은 텍스트를 보존합니다.
     if pos < line.len() {
-        nodes.push(text(&line[pos..]));
+        inline_text(&mut nodes, &line[pos..]);
     }
     // 원래 순서로 반환합니다.
     nodes
@@ -83,6 +100,26 @@ fn render_blocks(content: &str) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     // 공백 줄은 Notion 블록을 차지하지 않습니다.
     for raw in content.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        if raw == "```" || raw == "```text" || raw == "```plaintext" {
+            continue;
+        }
+        let row;
+        let raw = if let Some(table) = raw
+            .strip_prefix('|')
+            .and_then(|s| s.strip_suffix('|'))
+            .filter(|s| s.contains('|') && !s.contains("\\|"))
+        {
+            let cells: Vec<_> = table.split('|').map(str::trim).collect();
+            if cells.iter().all(|c| {
+                c.trim_matches(':').len() >= 3 && c.trim_matches(':').chars().all(|ch| ch == '-')
+            }) {
+                continue;
+            }
+            row = format!("• {}", cells.join(" — "));
+            row.as_str()
+        } else {
+            raw.strip_prefix("> ").unwrap_or(raw)
+        };
         // 수평선에는 rich_text가 필요하지 않습니다.
         if raw == "---" {
             out.push(json!({"object":"block","type":"divider","divider":{}}));

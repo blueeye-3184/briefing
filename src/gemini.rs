@@ -282,6 +282,7 @@ fn references(templates: &Value, papers: &[Paper], wed: bool) -> String {
         return templates["references_empty"].as_str().unwrap().into();
     }
     // 요일에 따라 공개 기술자료와 피어리뷰 논문을 구분합니다.
+    let noun = if wed { "자료" } else { "논문" };
     let mut lines = vec![
         templates[if wed {
             "references_wednesday"
@@ -308,7 +309,7 @@ fn references(templates: &Value, papers: &[Paper], wed: bool) -> String {
             format!("[무료 전문 열람 (Open Access)]({})", p.oa_url)
         };
         lines.push(format!(
-            "{}. **{}** — {}; {} {}; DOI: [{}]({}); {access}; license={}; version={}.",
+            "[{noun} {}] **{}** — {}; {} {}; DOI: [{}]({}); {access}; license={}; version={}.",
             i + 1,
             p.title,
             p.authors.join(", "),

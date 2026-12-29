@@ -172,3 +172,30 @@ fn twenty_thousand_korean_chars() {
     );
     verify_existing(&rows).unwrap();
 }
+
+#[test]
+fn compact_references_and_formatting() {
+    let mut raw =
+        "\n```\n설계 → 검증\n```\n| 구분 | 결과 |\n| :--- | --- |\n| **기술** | 10 |\n".to_owned();
+    for i in 1..=100 {
+        raw.push_str(&format!(
+            "[자료 {i}] **제목** [원문](https://example.org/{i})\n"
+        ));
+    }
+    let nodes = blocks(&raw).unwrap();
+    let all = nodes
+        .iter()
+        .flat_map(|b| signature(b).1)
+        .map(|(s, _)| s)
+        .collect::<String>();
+    assert!(all.contains("설계 → 검증") && all.contains("기술 — 10"));
+    assert!(!all.contains("**") && !all.contains('`') && !all.contains('|'));
+    assert!(all.contains("[자료 100] 제목 원문"));
+    assert!(nodes.iter().any(|b| {
+        b["paragraph"]["rich_text"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["annotations"]["bold"] == true)
+    }));
+}

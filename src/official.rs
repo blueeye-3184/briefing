@@ -67,7 +67,7 @@ const SOURCES: [(&str, &str, &str); 10] = [
     (
         "kaia_official_announcement",
         "국토교통과학기술진흥원",
-        "https://www.kaia.re.kr/portal/sub.do?m=010201",
+        "https://www.kaia.re.kr/KAIA/contents/K30101000000.do",
     ),
     (
         "kict_press",
@@ -552,9 +552,14 @@ fn fetch(
         );
         // 로그인·자동화 방지 페이지도 수집 오류입니다.
         let body = response.text()?;
+        // 공개 공고 목록의 부가 기능 스크립트에도 로그인 안내 문구가 있습니다.
+        let kaia_listing = index == 7
+            && body.contains("data-content=\"등록일\"")
+            && body.contains("href=\"?schM=view&amp;id=");
         // 보안 페이지 내용을 근거로 채택하지 않습니다.
         ensure!(
-            !body.to_lowercase().contains("captcha") && !body.contains("로그인이 필요"),
+            !body.to_lowercase().contains("captcha")
+                && (kaia_listing || !body.contains("로그인이 필요")),
             "기관 인증 필요"
         );
         // 원래 응답 본문을 어댑터에 전달합니다.
