@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn link_backfill_is_ordered_and_rejects_conflicting_dates() {
+    let newer = ReportDate::parse("2026-12-29").unwrap();
+    let older = ReportDate::parse("2026-12-22").unwrap();
+    let props =
+        json!({"관련 브리핑":{"rich_text":[link("b",&newer)]},"연구 주제":{"multi_select":[]}});
+    let changes = update_links(&props, "a", &older).unwrap();
+    let list = &changes["관련 브리핑"]["rich_text"];
+    assert_eq!(list[0], link("a", &older));
+    assert_eq!(list[2], link("b", &newer));
+    assert!(update_links(&props, "a", &newer).is_err());
+    assert!(update_links(&props, "b", &older).is_err());
+}
+
+#[test]
+fn readback_requires_both_length_and_digest() {
+    let hash = format!("{:x}", Sha256::digest(b"pdf"));
+    assert!(verify_bytes(b"pdf", 3, &hash).is_ok());
+    assert!(verify_bytes(b"PDF", 3, &hash).is_err());
+    assert!(verify_bytes(b"pdf", 4, &hash).is_err());
+}
+
+#[test]
+fn exclude_supplement_links() {
+    let blocks=crate::notion::blocks("## 참고문헌\n[DOI](https://doi.org/10.1/ABC)\n## 보조 자료\n[뉴스](https://doi.org/10.1/news)").unwrap();
+    assert_eq!(
+        citations(&blocks),
+        HashSet::from(["https://doi.org/10.1/abc".into()])
+    );
+}
+
+#[test]
 fn only_references_and_unique_dois() {
     let blocks=crate::notion::blocks("[본문](https://doi.org/10.1/body)\n## 참고문헌\n[DOI](https://doi.org/10.1/aBC) [자료](https://doi.org/10.1/abc) [링크](https://example.org)").unwrap();
     assert_eq!(
