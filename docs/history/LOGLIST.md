@@ -1,5 +1,9 @@
 # 📜 시스템 로그 및 브리핑 아카이브 (LOGLIST)
 
+## 2026-12-29 · 일일 브리핑 의미 검토
+
+미리보기에서 첫 모델 시간 초과와 두 차례 HTTP 503 이후 대체 모델로 완료했다. 별도 합성 예문 7건과 회귀 테스트 54건을 통과했다. [검증 기록](../incidents/2026-12-29-semantic-review.md)
+
 ## 2026-12-29 · 학술 검색 요청 제한과 후보 검토
 
 [12월 29일 실운영 시험과 장애 조치 기록](../incidents/2026-12-29_phase-2-5-test.md)에 최초 실패와 재시험 결과를 함께 남겼다. Actions에서 verification.md, operation.md, slack-start.md, slack-finish.md를 단계별 산출물로 제공한다.
