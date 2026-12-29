@@ -1,4 +1,5 @@
 //! 원문과 초안을 입력으로 받는 결정론적 검토. 네트워크와 게시를 수행하지 않는다.
+mod context;
 mod quantity;
 use crate::academic::Paper;
 use quantity::{Quantity, compare, compatible, extract};
@@ -131,6 +132,11 @@ pub fn scan(body: &str, papers: &[Paper], wed: bool, e: &Evidence) -> Value {
                     continue;
                 }
             };
+            for mut finding in context::review(s, &ids, papers) {
+                finding["line"] = json!(i + 1);
+                finding["offset"] = json!(offset);
+                rows.push(finding);
+            }
             for q in extract(s) {
                 let (status, reason, matched) = decide(&q, &ids, e);
                 let source = matched.map(

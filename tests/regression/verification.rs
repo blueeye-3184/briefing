@@ -78,3 +78,64 @@ fn distinguish_strength_and_emissions() {
     );
     assert_eq!(r["pass"], 3, "{r}");
 }
+
+#[test]
+fn method_causality_and_conditions() {
+    for (src, bad, good, code) in [
+        (
+            "A critical narrative review",
+            "메타 분석",
+            "비판적 서술형 문헌고찰",
+            "REVIEW_METHOD",
+        ),
+        (
+            "Infiltration may contribute.",
+            "침기에 기인합니다",
+            "침기가 기여했을 수 있다",
+            "CAUSAL_STRENGTH",
+        ),
+        (
+            "HVAC-off heat transfer",
+            "대류 열전달 계수는 두 배",
+            "HVAC 비가동 시 대류 열전달 계수는 두 배",
+            "HVAC_OFF",
+        ),
+        (
+            "In cold-climate projects temporary heating 52–60%",
+            "임시 난방 52~60%",
+            "한랭지 임시 난방 52~60%",
+            "COLD_CLIMATE",
+        ),
+        (
+            "Ergodic simulation",
+            "실제 관측됐다",
+            "에르고딕 모의 결과",
+            "SIMULATION_AS_OBSERVATION",
+        ),
+        (
+            "MAE compared with manual calculation",
+            "열저항 법규 대비",
+            "열저항 수작업 계산 대비",
+            "COMPARATOR",
+        ),
+        (
+            "Correlation analysis",
+            "인과관계를 입증했다",
+            "인과관계는 확인되지 않았다",
+            "CAUSAL_STRENGTH",
+        ),
+    ] {
+        for (claim, flag) in [(bad, true), (good, false)] {
+            let v = check(src, &format!("{claim} [논문 1]"));
+            assert_eq!(
+                v["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["reason"] == code),
+                flag,
+                "{v}"
+            );
+        }
+    }
+}
