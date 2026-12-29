@@ -115,6 +115,11 @@ fn prompts_and_deficits() {
         // DOI와 결손 상태는 모델이 쓰지 않아도 포함됩니다.
         let refs = references(&t, &papers[..1], wed);
         assert!(refs.contains(&papers[0].doi));
+        assert!(refs.contains(if wed {
+            "[자료 1] **"
+        } else {
+            "[논문 1] **"
+        }));
         assert!(refs.contains("자료 결손"));
     }
     let mut same = papers;
