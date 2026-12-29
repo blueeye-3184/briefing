@@ -19,8 +19,8 @@ fn scenario(outputs: Vec<Result<String, &'static str>>) -> (bool, Value) {
     // 테스트에서도 실제 폴백과 축약·기록 함수를 통과합니다.
     let result = generate_with(&date, &[], false, &mut audit, |_, prompt, _, _| {
         if prompt.starts_with("직전 결과는") {
-            assert!(prompt.contains(&"가".repeat(11001)));
-            assert!(!prompt.contains(&"나".repeat(11001)));
+            assert!(prompt.contains(&"가".repeat(20001)));
+            assert!(!prompt.contains(&"나".repeat(20001)));
         }
         responses.next().expect("예상 외 추가 호출")
     });
@@ -40,7 +40,7 @@ fn scenario(outputs: Vec<Result<String, &'static str>>) -> (bool, Value) {
     // 성공 여부와 각 호출의 유형·결과를 반환합니다.
     (result.is_ok(), stored["gemini_attempts"].clone())
 }
-// 짧은 본문은 그대로 게시 가능하고 11,000자 초과만 축약합니다.
+// 짧은 본문은 그대로 게시 가능하고 20,000자 초과만 축약합니다.
 #[test]
 fn length_policy() {
     // 짧은 유효 본문에는 재시도가 없습니다.
@@ -48,15 +48,19 @@ fn length_policy() {
     // 짧은 답변도 성공이며 한글 글자 수가 정확합니다.
     assert!(ok);
     assert_eq!(rows[0]["char_count"], 3);
+    let (ok, rows) = scenario(vec![Ok("가".repeat(14033))]);
+    assert!(ok);
+    assert_eq!(rows[0]["char_count"], 14033);
+    assert_eq!(rows[0]["output_limit"], 20000);
     // 초과한 본문은 한 번 축약합니다.
-    let (ok, rows) = scenario(vec![Ok("가".repeat(11001)), Ok("나".repeat(11000))]);
+    let (ok, rows) = scenario(vec![Ok("가".repeat(20001)), Ok("나".repeat(20000))]);
     // 축약이 정확히 상한인 경우 성공입니다.
     assert!(ok);
     assert_eq!(rows[1]["attempt_type"], "CONDENSE");
-    let long = Ok("가".repeat(11001));
+    let long = Ok("가".repeat(20001));
     let (ok, rows) = scenario(vec![
         long.clone(),
-        Ok("나".repeat(11001)),
+        Ok("나".repeat(20001)),
         Ok("다".repeat(9000)),
     ]);
     assert!(ok);
@@ -68,7 +72,7 @@ fn length_policy() {
 #[test]
 fn model_fallback() {
     // 사용 불가, 제한, 시간 초과 각각에서 같은 계약을 확인합니다.
-    for reason in ["UNAVAILABLE", "RATE_LIMITED", "TIMEOUT"] {
+    for reason in ["UNAVAILABLE", "RATE_LIMITED", "TIMEOUT", "MAX_TOKENS"] {
         // 다음 모델의 성공을 모의합니다.
         let (ok, rows) = scenario(vec![Err(reason), Ok("대체 모델".into())]);
         // 두 시도의 모델과 결과가 달라야 합니다.
@@ -80,7 +84,7 @@ fn model_fallback() {
     assert!(!scenario(vec![Err("INVALID_RESPONSE")]).0);
     // 축약 중 공급자가 실패하면 다음 모델의 원문 생성으로 진행합니다.
     let (ok, rows) = scenario(vec![
-        Ok("가".repeat(11001)),
+        Ok("가".repeat(20001)),
         Err("UNAVAILABLE"),
         Ok("정상".into()),
     ]);
@@ -132,4 +136,19 @@ fn redaction() {
     assert_eq!(safe.matches("[REDACTED]").count(), 5);
     // 원문 이메일을 보존하지 않습니다.
     assert!(!safe.contains("b.invalid"));
+}
+
+#[test]
+fn require_completed_output() {
+    for (reason, result) in [
+        ("STOP", Ok(())),
+        ("MAX_TOKENS", Err("MAX_TOKENS")),
+        ("SAFETY", Err("INCOMPLETE_RESPONSE")),
+    ] {
+        assert_eq!(
+            check_finish(&json!({"candidates":[{"finishReason":reason}]})),
+            result
+        );
+    }
+    assert!(check_finish(&json!({"candidates":[{}]})).is_err());
 }

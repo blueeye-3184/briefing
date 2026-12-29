@@ -12,6 +12,8 @@ use crate::{academic::Paper, audit::Audit};
 use reqwest::blocking::Client;
 
 // 기존 서비스의 모델 우선순위를 유지합니다.
+const MAX_BODY_CHARS: usize = 20_000;
+const MAX_OUTPUT_TOKENS: u32 = 20_000;
 const MODELS: [&str; 5] = [
     "gemini-3.8-flash",
     "gemini-3.7-flash",
@@ -43,7 +45,7 @@ fn generate_with(
     papers: &[Paper],
     degraded: bool,
     audit: &mut Audit,
-    mut request: impl FnMut(&str, &str, Instant, &Audit) -> Result<String, &'static str>,
+    mut request: impl FnMut(&str, &str, Instant, &mut Audit) -> Result<String, &'static str>,
 ) -> anyhow::Result<String> {
     // 원본 프롬프트의 요일·자료 결손 정책을 불러옵니다.
     let templates: Value = serde_json::from_str(include_str!("../resources/gemini-prompts.json"))?;
@@ -64,7 +66,7 @@ fn generate_with(
             // 요청이 끝나기 전부터 진행 중인 시도가 보입니다.
             let rows = audit.data["gemini_attempts"].as_array_mut().unwrap();
             // 기존 필드에 시도 시작 시각을 추가합니다.
-            rows.push(json!({"model":format!("models/{model}"),"attempt_type":kind,"outcome":"RUNNING","char_count":null,"elapsed_seconds":0,"started_at":crate::audit::now()}));
+            rows.push(json!({"model":format!("models/{model}"),"attempt_type":kind,"outcome":"RUNNING","output_limit":MAX_OUTPUT_TOKENS,"char_count":null,"elapsed_seconds":0,"started_at":crate::audit::now()}));
             // 시도 위치는 배열 재할당 뒤에도 안전합니다.
             let index = rows.len() - 1;
             // 외부 호출 전에 시도 정보를 저장합니다.
@@ -84,7 +86,7 @@ fn generate_with(
                     // 지표로 원래 글자 수를 남깁니다.
                     row["char_count"] = json!(count);
                     // 짧은 유효 응답도 게시할 수 있습니다.
-                    if count <= 11000 {
+                    if count <= MAX_BODY_CHARS {
                         // 모델 성공을 기록합니다.
                         row["outcome"] = json!("SUCCESS");
                         // 생성 결과를 저장합니다.
@@ -104,7 +106,7 @@ fn generate_with(
                     audit.save()?;
                     anyhow::ensure!(
                         kind != "CONDENSE_RETRY",
-                        "두 차례 축약 후 본문이 11,000자를 초과했습니다"
+                        "두 차례 축약 후 본문이 {MAX_BODY_CHARS}자를 초과했습니다"
                     );
                     // 인용과 수치를 보존하도록 축약 지시를 만듭니다.
                     if kind == "FULL" {
@@ -127,8 +129,10 @@ fn generate_with(
                     audit.save()?;
                     // 일시적 오류 또는 미지원 모델만 대체할 수 있습니다.
                     anyhow::ensure!(
-                        matches!(code, "UNAVAILABLE" | "RATE_LIMITED" | "TIMEOUT")
-                            && Instant::now() < deadline,
+                        matches!(
+                            code,
+                            "UNAVAILABLE" | "RATE_LIMITED" | "TIMEOUT" | "MAX_TOKENS"
+                        ) && Instant::now() < deadline,
                         "Gemini {model} {code}"
                     );
                     // 축약 루프를 벗어나 다음 모델로 전환합니다.
@@ -147,7 +151,7 @@ fn call(
     model: &str,
     prompt: &str,
     deadline: Instant,
-    audit: &Audit,
+    audit: &mut Audit,
 ) -> Result<String, &'static str> {
     // 입력 본문은 두 API가 공유하는 형식입니다.
     let mut payload = json!({"contents":[{"parts":[{"text":prompt}]}]});
@@ -167,7 +171,8 @@ fn call(
         }
         // 본문 생성 단계에만 생성 옵션을 넣습니다.
         if method == "generateContent" {
-            payload["generationConfig"] = json!({"temperature":0.2,"maxOutputTokens":12000});
+            payload["generationConfig"] =
+                json!({"temperature":0.2,"maxOutputTokens":MAX_OUTPUT_TOKENS});
         }
         // 요청을 보내기 직전에 메서드와 모델을 남깁니다.
         audit
@@ -210,6 +215,20 @@ fn call(
                 return Err("INPUT_TOO_LONG");
             }
         } else {
+            let row = audit.data["gemini_attempts"]
+                .as_array_mut()
+                .and_then(|items| items.last_mut())
+                .ok_or("LOG_ERROR")?;
+            row["finish_reason"] = body["candidates"][0]["finishReason"].clone();
+            for (key, field) in [
+                ("prompt_tokens", "promptTokenCount"),
+                ("output_tokens", "candidatesTokenCount"),
+                ("thought_tokens", "thoughtsTokenCount"),
+                ("total_tokens", "totalTokenCount"),
+            ] {
+                row[key] = json!(body["usageMetadata"][field].as_u64());
+            }
+            check_finish(&body)?;
             // 응답에 포함된 사고 과정은 보고서 본문에서 제외합니다.
             let text = body
                 .pointer("/candidates/0/content/parts")
@@ -303,4 +322,15 @@ fn references(templates: &Value, papers: &[Paper], wed: bool) -> String {
     }
     // Notion에 각 문헌이 별도 항목으로 표시됩니다.
     lines.join("\n")
+}
+
+fn check_finish(body: &Value) -> Result<(), &'static str> {
+    match body
+        .pointer("/candidates/0/finishReason")
+        .and_then(Value::as_str)
+    {
+        Some("STOP") => Ok(()),
+        Some("MAX_TOKENS") => Err("MAX_TOKENS"),
+        _ => Err("INCOMPLETE_RESPONSE"),
+    }
 }

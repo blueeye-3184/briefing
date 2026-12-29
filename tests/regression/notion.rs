@@ -108,3 +108,67 @@ fn existing_report() {
         .is_ok()
     );
 }
+
+#[test]
+fn actual_payload_limits() {
+    let long = "가".repeat(14033);
+    let out = blocks(&long).unwrap();
+    assert_eq!(
+        out.iter()
+            .flat_map(|b| signature(b).1)
+            .map(|(s, _)| s)
+            .collect::<String>(),
+        long
+    );
+    assert!(blocks(&"[a](https://x.io)".repeat(101)).is_err());
+    assert!(blocks(&"가".repeat(1800 * 91)).is_err());
+    assert!(blocks(&"\u{0001}".repeat(90000)).is_err());
+}
+
+#[test]
+fn twenty_thousand_korean_chars() {
+    let sample = include_str!("../fixtures/briefing-size-sample.md").replace("\r\n", "\n");
+    let dense = format!("{}\n\n", sample.trim())
+        .repeat(40)
+        .chars()
+        .take(20_000)
+        .collect::<String>();
+    let grouped = blocks(&dense).unwrap();
+    assert!(grouped.len() <= 90);
+    let original = dense.matches("분석 방법과 해석의 한계").count();
+    assert_eq!(
+        grouped
+            .iter()
+            .flat_map(|b| signature(b).1)
+            .map(|(text, _)| text.matches("분석 방법과 해석의 한계").count())
+            .sum::<usize>(),
+        original
+    );
+    let prose = dense.replace("### ", "").replace("## ", "");
+    let body = prose
+        .chars()
+        .chain("기준 문장입니다. ".chars().cycle())
+        .take(20_000)
+        .collect::<String>();
+    let refs = (1..=10)
+        .map(|i| format!("\n{i}. [자료 {i}](https://doi.org/10.1234/example{i}) · Journal of BIM"))
+        .collect::<String>();
+    let doc = format!("## 요약\n{body}\n## 기술 자료\n{refs}\nModel Used · test");
+    let rows = blocks(&doc).unwrap();
+    let json = json!({"parent":{"page_id":"00000000-0000-0000-0000-000000000000"},"properties":{"title":{"title":[{"text":{"content":"시험 브리핑"}}]}},"children":rows});
+    println!(
+        "본문 {}자, {}블록, {} bytes, 제목 반복형 {:?}",
+        body.chars().count(),
+        rows.len(),
+        serde_json::to_vec(&json).unwrap().len(),
+        blocks(&dense).map(|v| v.len())
+    );
+    assert_eq!(
+        rows.iter()
+            .flat_map(|b| signature(b).1)
+            .filter(|(_, url)| url.is_some())
+            .count(),
+        10
+    );
+    verify_existing(&rows).unwrap();
+}

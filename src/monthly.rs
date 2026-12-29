@@ -17,6 +17,7 @@ struct Daily {
     day: NaiveDate,
     page: String,
     themes: BTreeSet<&'static str>,
+    recovery: Option<String>,
     excerpt: String,
     action: Option<String>,
     dois: BTreeSet<String>,
@@ -79,6 +80,7 @@ fn extract(day: NaiveDate, id: String, blocks: &[Value]) -> Result<Daily> {
         &["표준화", "품질", "호환", "보안", "IFC", "메타데이터"],
     ];
     let mut themes = BTreeSet::new();
+    let mut recovery = None;
     let mut section = 0;
     let mut best = None;
     let mut action = None;
@@ -120,8 +122,14 @@ fn extract(day: NaiveDate, id: String, blocks: &[Value]) -> Result<Daily> {
         }
         for line in content.lines() {
             let line = line.trim();
+            if line.starts_with("복구 안내 ·") {
+                recovery = Some(clean(line));
+                continue;
+            }
             if line.chars().count() < 45
                 || [
+                    "복구 안내",
+                    "직전 4주 같은 주제",
                     "자료 결손",
                     "적격 논문 수집",
                     "검색 품질",
@@ -160,6 +168,7 @@ fn extract(day: NaiveDate, id: String, blocks: &[Value]) -> Result<Daily> {
     Ok(Daily {
         day,
         themes,
+        recovery,
         page: id,
         excerpt: summary,
         action,
@@ -234,7 +243,10 @@ fn render(title: &str, days: &[Daily], missing: &[String], future: &[String]) ->
             "\n### [{} 일일 브리핑](https://www.notion.so/{})\n{}\n",
             daily.day,
             daily.page.replace('-', ""),
-            daily.excerpt
+            daily.recovery.as_ref().map_or_else(
+                || daily.excerpt.clone(),
+                |note| format!("{note}\n\n{}", daily.excerpt)
+            )
         )
         .unwrap();
         if let Some(action) = &daily.action {
@@ -450,11 +462,27 @@ mod tests {
         }
     }
     #[test]
+    fn reconstructed_entry_keeps_notice_and_summary() {
+        let body = "복구 안내 · 2026-12-02 회차를 2026-12-29에 다시 작성했습니다. 복구 시점의 자료를 포함합니다.\n\n## 요약\nBIM 설계 자동화는 모델에서 도면을 생성하는 작업과 별개로 입력 자료의 정확성을 먼저 확인해야 합니다.\n\n## 기술 자료\n- [원문](https://doi.org/10.1/test)\n\nModel Used · test";
+        let blocks = notion::blocks(body).unwrap();
+        let day = extract(
+            NaiveDate::from_ymd_opt(2026, 12, 2).unwrap(),
+            "id".into(),
+            &blocks,
+        )
+        .unwrap();
+        assert!(day.excerpt.starts_with("BIM"));
+        let md = render("월간", &[day], &[], &[]);
+        assert_eq!(md.matches("복구 안내").count(), 1);
+        assert!(md.contains("2026-12-29"));
+    }
+    #[test]
     fn recurring_evidence() {
         let days = [1, 8].map(|d| Daily {
             day: NaiveDate::from_ymd_opt(2026, 12, d).unwrap(),
             page: "a-b".into(),
             themes: BTreeSet::from(["목조"]),
+            recovery: None,
             excerpt: "본문".into(),
             action: None,
             dois: BTreeSet::from(["https://doi.org/10.1/example".into()]),
