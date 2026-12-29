@@ -48,3 +48,91 @@ fn wednesday_material() {
     // HTML·폭·공백 차이가 제목 불일치를 만들지 않아야 합니다.
     assert_eq!(normalized("  ＢIM &amp;   OA "), normalized("bim & OA"));
 }
+fn registered() -> Value {
+    json!({"DOI":"10.0000/TEST","title":["BIM"],"type":"journal-article","year":2026,"author":{"family":"Kim","given":"Min"}})
+}
+
+#[test]
+fn title_score_never_auto_cites_a_near_match() {
+    let mut paper = candidate(&sample(), false).unwrap();
+    paper.title = "가나다라마바사아자차".into();
+    paper.authors = vec!["Min Kim".into()];
+    paper.year = Some(2026);
+    let mut m = registered();
+    for (title, grade) in [
+        ("가나다라마바사아자차", Grade::Verified),
+        ("가나다라마바사아자카", Grade::HighConfidence),
+        ("가나다라마바사아카타", Grade::NeedsReview),
+        ("다른 제목", Grade::Rejected),
+    ] {
+        m["title"][0] = json!(title);
+        assert_eq!(review::classify(&paper, &m, false).0, grade);
+    }
+    m["title"][0] = json!("가나다라마바사아자카");
+    m["year"] = json!(2025);
+    assert_eq!(review::classify(&paper, &m, false).0, Grade::NeedsReview);
+    m["year"] = json!(2026);
+    m["author"] = Value::Null;
+    assert_eq!(review::classify(&paper, &m, false).0, Grade::NeedsReview);
+}
+
+#[test]
+fn duplicate_and_unverified_items_stay_out_of_citations() {
+    let mut no_doi = sample();
+    no_doi["doi"] = Value::Null;
+    no_doi["id"] = json!("https://openalex.org/W123");
+    let mut preprint = sample();
+    preprint["doi"] = json!("https://doi.org/10.0000/preprint");
+    preprint["type"] = json!("preprint");
+    let mut missing = sample();
+    missing["doi"] = json!("https://doi.org/10.0000/unavailable");
+    let mut other = sample();
+    other["doi"] = json!("https://doi.org/10.0000/mismatch");
+    let mut repeated = sample();
+    repeated["doi"] = json!("https://doi.org/10.0000/TEST");
+    let mut calls = 0;
+    let (papers, review) = assess(
+        vec![
+            no_doi.clone(),
+            no_doi,
+            preprint,
+            missing,
+            other,
+            sample(),
+            repeated,
+        ],
+        false,
+        |p| {
+            calls += 1;
+            (!p.doi.ends_with("unavailable")).then(registered)
+        },
+    );
+    assert_eq!(calls, 3);
+    assert_eq!(papers.len(), 1);
+    assert_eq!(papers[0].title, "BIM");
+    assert_eq!(
+        review
+            .iter()
+            .map(|v| v["grade"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["NoDoi", "Preprint", "Unverified", "Rejected", "Verified"]
+    );
+    assert_eq!(review[4]["pdf_url"], "https://example.org/paper");
+    assert!(review[4]["landing_page_url"].is_null());
+}
+
+#[test]
+fn crossref_type_and_retraction_safety() {
+    let p = candidate(&sample(), false).unwrap();
+    let mut m = registered();
+    m["type"] = json!("posted-content");
+    assert_eq!(review::classify(&p, &m, true).0, Grade::Preprint);
+    m["type"] = json!("report");
+    assert_eq!(review::classify(&p, &m, false).0, Grade::Rejected);
+    assert_eq!(review::classify(&p, &m, true).0, Grade::Verified);
+    let mut revoked = sample();
+    revoked["is_retracted"] = json!(true);
+    let (papers, review) = assess(vec![revoked, sample()], false, |_| panic!("revoked DOI"));
+    assert!(papers.is_empty());
+    assert_eq!(review[0]["grade"], "Rejected");
+}

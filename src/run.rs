@@ -37,6 +37,24 @@ fn publisher(client: &Client) -> Result<Publisher<'_>> {
         parent: setting("PARENT_PAGE_ID")?,
     })
 }
+// 게시 키나 Gemini 없이 수집 결과만 확인합니다.
+pub fn papers(date: &ReportDate) -> Result<()> {
+    let (_, metrics, degraded) = crate::academic::search(&http()?, date)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(
+            &json!({"date":date.0.to_string(),"topic":date.day().1,"degraded":degraded,"academic_search":metrics})
+        )?
+    );
+    ensure!(
+        matches!(
+            metrics["status"].as_str(),
+            Some("SEARCH_OK" | "SEARCH_GENUINE_EMPTY")
+        ),
+        "학술 검색 미완료"
+    );
+    Ok(())
+}
 // 로컬 점검용 페이지 트리를 읽습니다.
 pub fn tree() -> Result<()> {
     // 인증은 기존 Notion 설정을 사용합니다.
@@ -93,7 +111,7 @@ fn execute_with(
             "due_at":slot.due.to_rfc3339(), "created_at":slot.created.to_rfc3339(),
             "delay_seconds":delay
         });
-        if delay >= 3600 {
+        if delay >= 900 {
             println!(
                 "::warning::{} 예약 대비 실행 생성 지연 {}분",
                 date.0,
@@ -137,15 +155,21 @@ fn execute_with(
     audit.log(status)?;
     // Slack 설정이 있으면 운영 결과만 알립니다.
     if !preview
+        && std::env::var("BRIEFING_WORKFLOW_SLACK").as_deref() != Ok("1")
         && let Ok(hook) = setting("SLACK_WEBHOOK_URL")
         && let Ok(client) = http()
     {
         // 알림 실패가 이미 게시된 페이지 재생성을 유발하지 않게 합니다.
-        let _ = client
+        let sent = client
             .post(hook)
             .timeout(std::time::Duration::from_secs(10))
             .json(&json!({"text":format!("{} · {status}",date.title())}))
             .send();
+        audit.data["slack_http_status"] = json!(sent.as_ref().ok().map(|r| r.status().as_u16()));
+        if !sent.is_ok_and(|r| r.status().is_success()) {
+            audit.log("Slack 전송 실패")?;
+        }
+        audit.save()?;
     }
     // Notion 내부 주소 등은 오류 출력에서 제외합니다.
     result
@@ -199,8 +223,7 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
     // 수요일의 공개 기술자료 조건을 적용합니다.
     let wed = date.day().0 == "수요일";
     // OpenAlex와 Crossref 교차 검증을 수행합니다.
-    let (mut papers, mut metrics, mut degraded) =
-        crate::academic::search(&client, date.day().2, wed);
+    let (mut papers, mut metrics, mut degraded) = crate::academic::search(&client, date)?;
     // 공급자 실패와 진짜 검색 결과 0건을 분리합니다.
     let unavailable = matches!(
         metrics["status"].as_str(),
@@ -231,7 +254,17 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
     // 생성 단계로 이동합니다.
     audit.stage = "GEMINI_GENERATION";
     // 본문·출처를 합친 검증 대상 텍스트를 받습니다.
-    let content = crate::gemini::generate(&client, &key, date, &papers, degraded, audit)?;
+    let mut content = crate::gemini::generate(&client, &key, date, &papers, degraded, audit)?;
+    let oa = &audit.data["academic_search"]["openalex"];
+    if oa["fallback_hits"].as_u64().unwrap_or_default() > 0 {
+        let hours = oa["oldest_cache_age_seconds"]
+            .as_u64()
+            .unwrap_or_default()
+            .div_ceil(3600);
+        content = format!(
+            "검색 제한으로 최대 {hours}시간 전에 수집한 OpenAlex 결과를 함께 사용했습니다.\n\n{content}"
+        );
+    }
     // 보고서 길이와 공급자 품질 상태를 기록합니다.
     audit.data["report"] = json!({"body_length":content.chars().count(),"quality_state":if degraded{"DEGRADED"}else{"NORMAL"}});
     // 게시 변환 전에 생성 완료를 기록합니다.
@@ -254,8 +287,34 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
     let id = n.publish(date, &blocks)?;
     // 내부 페이지 ID는 해시만 보관합니다.
     record_page(audit, &id);
+    audit.save()?;
+    if !papers.is_empty() && audit.data["academic_search"]["status"] == "SEARCH_OK" {
+        audit.stage = "PAPER_LIBRARY";
+        let report = crate::library::sync(&n, date, &id, &blocks, &papers)
+            .unwrap_or_else(|_| json!({"incomplete":true,"error":"library_unavailable"}));
+        if report["incomplete"] == true {
+            println!("::warning::Paper Library 확인 필요");
+        }
+        audit.data["paper_library"] = report;
+    }
     // 호출자가 종료 시각을 기록합니다.
     Ok("PUBLISHED_TEXT")
+}
+
+pub fn library(date: &ReportDate) -> Result<()> {
+    let client = http()?;
+    let publisher = publisher(&client)?;
+    let (id, blocks) = publisher
+        .inspect(date)
+        .map_err(|_| anyhow::anyhow!("브리핑 조회 실패"))?
+        .context("게시본 없음")?;
+    let (papers, _, _) = crate::academic::search(&client, date)?;
+    let report = crate::library::sync(&publisher, date, &id, &blocks, &papers)?;
+    let bytes = serde_json::to_string_pretty(&report)?;
+    std::fs::write(format!("artifacts/paper-library-{}.json", date.0), &bytes)?;
+    println!("{bytes}");
+    ensure!(report["incomplete"] == false, "미확인 논문이 남아 있습니다");
+    Ok(())
 }
 // 실제 일일 보고서의 ID만 해싱합니다.
 fn record_page(audit: &mut Audit, id: &str) {

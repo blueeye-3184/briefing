@@ -28,6 +28,8 @@ pub struct Paper {
     pub doi: String,
     // 공개 전문을 볼 수 있는 주소입니다.
     pub oa_url: String,
+    #[serde(default)]
+    pub pdf_url: Option<String>,
     // 모델에는 초록만 전달합니다.
     #[serde(rename = "abstract")]
     pub summary: String,
@@ -69,7 +71,13 @@ fn candidate(v: &Value, wednesday: bool) -> Option<Paper> {
     // 출판 상태를 가져옵니다.
     let version = field(loc, "/version");
     // 비공개 자료, 철회 자료, 승인되지 않은 라이선스를 제외합니다.
-    if !doi.starts_with("https://doi.org/")
+    if !doi
+        .strip_prefix("https://doi.org/10.")
+        .and_then(|d| d.split_once('/'))
+        .is_some_and(|(prefix, suffix)| {
+            !prefix.is_empty() && !suffix.is_empty() && !doi.chars().any(char::is_whitespace)
+        })
+        || field(v, "/title").trim().is_empty()
         || v["is_retracted"] == true
         || loc["is_oa"] != true
         || ![
@@ -131,6 +139,10 @@ fn candidate(v: &Value, wednesday: bool) -> Option<Paper> {
         doi: doi.to_owned(),
         // 검증한 공개 URL을 보존합니다.
         oa_url: url.to_owned(),
+        pdf_url: loc["pdf_url"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned),
         // 순서대로 이어 붙인 초록입니다.
         summary: words.into_values().collect::<Vec<_>>().join(" "),
         // 공개 이용 조건을 기록합니다.
@@ -140,184 +152,167 @@ fn candidate(v: &Value, wednesday: bool) -> Option<Paper> {
     })
 }
 
-// 적격 자료와 manifest에 기록할 실제 호출 지표를 반환합니다.
-pub fn search(client: &Client, keywords: [&str; 3], wed: bool) -> (Vec<Paper>, Value, bool) {
-    // API 키와 요청자 이메일은 각 서비스에 필요한 범위로 제한합니다.
+mod provider;
+mod review;
+use provider::{Cache, Provider};
+use review::Grade;
+use std::{path::Path, time::Instant};
+
+fn preliminary(row: &Value, wed: bool) -> Result<Paper, Grade> {
+    if row["is_retracted"] == true || field(row, "/title").trim().is_empty() {
+        return Err(Grade::Rejected);
+    }
+    if field(row, "/type") == "preprint"
+        || field(row, "/best_oa_location/version") == "submittedVersion"
+    {
+        return Err(Grade::Preprint);
+    }
+    if field(row, "/doi").trim().is_empty() {
+        return Err(Grade::NoDoi);
+    }
+    candidate(row, wed).ok_or(Grade::Rejected)
+}
+
+// 모델에 보내는 자료와 사람이 확인할 후보를 분리합니다.
+fn assess(
+    rows: Vec<Value>,
+    wed: bool,
+    mut crossref: impl FnMut(&Paper) -> Option<Value>,
+) -> (Vec<Paper>, Vec<Value>) {
+    let mut papers = Vec::new();
+    let mut review = Vec::new();
+    let mut seen = HashSet::new();
+    for row in rows {
+        let id = review::identity(&row);
+        if let Some(key) = &id
+            && !seen.insert(key.clone())
+        {
+            continue;
+        }
+        let (grade, detail) = match preliminary(&row, wed) {
+            Err(g) => (g, Value::Null),
+            Ok(_) if papers.len() >= 10 => (Grade::NotChecked, json!({"reason":"target_reached"})),
+            Ok(p) => {
+                if let Some(m) = crossref(&p) {
+                    let (grade, detail) = review::classify(&p, &m, wed);
+                    if grade == Grade::Verified {
+                        papers.push(p)
+                    }
+                    (grade, detail)
+                } else {
+                    (Grade::Unverified, Value::Null)
+                }
+            }
+        };
+        review.push(json!({"grade":grade,"id":id,"title":row["title"],"doi":row["doi"],
+            "openalex_id":row["id"],"year":row["publication_year"],"first_author":row.pointer("/authorships/0/author/display_name"),
+            "journal":row.pointer("/primary_location/source/display_name"),"license":row.pointer("/best_oa_location/license"),
+            "pdf_url":row.pointer("/best_oa_location/pdf_url"),"landing_page_url":row.pointer("/best_oa_location/landing_page_url"),
+            "check":detail}));
+    }
+    (papers, review)
+}
+
+pub fn search(
+    client: &Client,
+    date: &crate::schedule::ReportDate,
+) -> anyhow::Result<(Vec<Paper>, Value, bool)> {
+    let (day, topic, keywords) = date.day();
+    let wed = day == "수요일";
+    std::fs::create_dir_all("artifacts")?;
     let key = std::env::var("OPENALEX_API_KEY").unwrap_or_default();
-    // 기본 연락처는 기존 운영값을 사용합니다.
     let mail =
         std::env::var("OPENALEX_MAILTO").unwrap_or_else(|_| "blueeye.research@gmail.com".into());
-    // OpenAlex 호출 횟수와 성공·제한 횟수를 집계합니다.
-    let (mut requests, mut success, mut limited) = (0, 0, 0);
-    // 공급자 장애와 문법 오류를 정상 빈 결과와 구분합니다.
-    let (mut outage, mut invalid) = (false, false);
-    // DOI 중복 제거를 위해 순서와 집합을 따로 유지합니다.
-    let (mut candidates, mut seen) = (Vec::new(), HashSet::new());
-    // 요일별 세 개 검색어를 모두 확인합니다.
-    for (i, keyword) in keywords.into_iter().enumerate() {
-        // 두 검색 사이에만 간격을 둡니다.
-        if i > 0 {
-            std::thread::sleep(Duration::from_millis(500));
-        }
-        // 수요일에는 저널 외의 공개 기술자료도 조회합니다.
-        let filter = if wed {
-            "open_access.is_oa:true,is_retracted:false,has_abstract:true"
-        } else {
-            "open_access.is_oa:true,type:article,is_retracted:false,primary_location.source.type:journal,has_abstract:true"
-        };
-        // 일시적인 제한이나 서버 오류를 최대 세 번 시도합니다.
-        for attempt in 0..3 {
-            // 사용자 입력을 쿼리 문자열에 안전하게 인코딩합니다.
-            let mut req = client
-                .get("https://api.openalex.org/works")
-                .query(&[
+    let path = Path::new("artifacts/academic-cache-v1.json");
+    let mut cache = Cache::load(path, chrono::Utc::now().timestamp());
+    let mut oa = Provider::default();
+    let mut cr = Provider::default();
+    let mut rows = Vec::new();
+    let mut previous = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let filter = if wed {
+        "open_access.is_oa:true,is_retracted:false,has_abstract:true"
+    } else {
+        "open_access.is_oa:true,type:article,is_retracted:false,primary_location.source.type:journal,has_abstract:true"
+    };
+    for keyword in keywords {
+        let before = oa.fallback_hits;
+        let result = oa.get(
+            &mut cache,
+            format!("oa:{filter}:{keyword}"),
+            deadline,
+            || {
+                let mut req = client.get("https://api.openalex.org/works").query(&[
                     ("search", keyword),
                     ("filter", filter),
                     ("per_page", "20"),
                     ("mailto", mail.as_str()),
-                ])
-                .timeout(Duration::from_secs(10));
-            // OpenAlex 키는 OpenAlex에만 전달합니다.
-            if !key.is_empty() {
-                req = req.header("api-key", &key).query(&[("api_key", &key)]);
-            }
-            // 매번 실제 HTTP 요청을 집계합니다.
-            requests += 1;
-            // 기본 대기 간격을 지수적으로 증가시킵니다.
-            let mut delay = 2_u64.pow(attempt + 1);
-            // 응답 코드와 파싱 결과를 나눠 처리합니다.
-            match req.send() {
-                // 정상 응답의 자료 목록을 읽습니다.
-                Ok(res) if res.status().is_success() => {
-                    // 배열 이외의 응답은 공급자 형식 오류로 기록합니다.
-                    match res
-                        .json::<Value>()
-                        .ok()
-                        .and_then(|v| v["results"].as_array().cloned())
-                    {
-                        // 성공한 쿼리의 후보를 채택합니다.
-                        Some(rows) => {
-                            success += 1;
-                            for p in rows.iter().filter_map(|v| candidate(v, wed)) {
-                                if seen.insert(p.doi.to_lowercase()) {
-                                    candidates.push(p);
-                                }
-                            }
-                        }
-                        // 빈 응답 본문과 정상 빈 배열을 구분합니다.
-                        None => invalid = true,
-                    }
-                    // 이 검색어의 재시도를 끝냅니다.
-                    break;
+                ]);
+                if !key.is_empty() {
+                    req = req.query(&[("api_key", key.as_str())]);
                 }
-                // 요청 제한에는 공급자가 지정한 대기 시간을 따릅니다.
-                Ok(res) if res.status().as_u16() == 429 => {
-                    // 제한 건수를 누적합니다.
-                    limited += 1;
-                    // 초 단위와 HTTP 날짜 형식을 모두 지원합니다.
-                    if let Some(header) = res
-                        .headers()
-                        .get("Retry-After")
-                        .and_then(|v| v.to_str().ok())
-                    {
-                        // 잘못된 지시에는 기본 대기를 사용합니다.
-                        delay = header
-                            .parse()
-                            .ok()
-                            .or_else(|| {
-                                chrono::DateTime::parse_from_rfc2822(header).ok().map(|t| {
-                                    (t.timestamp() - chrono::Utc::now().timestamp()).max(0) as u64
-                                })
-                            })
-                            .unwrap_or(delay);
-                    }
-                }
-                // 기타 영구 HTTP 오류는 같은 요청을 반복하지 않습니다.
-                Ok(res) if !res.status().is_server_error() => {
-                    outage = true;
-                    break;
-                }
-                // 연결 또는 서버 오류는 다음 시도에서 회복될 수 있습니다.
-                _ => outage = true,
-            }
-            // 마지막 실패 뒤에는 불필요하게 대기하지 않습니다.
-            if attempt < 2 {
-                std::thread::sleep(Duration::from_secs(delay.min(30)));
+                provider::request(req, true)
+            },
+            std::thread::sleep,
+        );
+        if let Some(Value::Array(mut batch)) = result {
+            if oa.fallback_hits > before {
+                previous.append(&mut batch);
+            } else {
+                rows.append(&mut batch);
             }
         }
     }
-    // Crossref에서 제목과 자료 유형을 다시 확인합니다.
-    let mut papers = Vec::new();
-    // 결과 순서를 유지하며 목표 10건까지만 검증합니다.
-    for p in candidates {
-        // 등록 기관에만 DOI 조회를 전송합니다.
-        let response = client
-            .get(format!(
-                "https://api.crossref.org/works/{}",
-                &p.doi["https://doi.org/".len()..]
-            ))
-            .timeout(Duration::from_secs(8))
-            .send();
-        // 연결 장애를 공급자 실패로 구분합니다.
-        let Ok(res) = response else {
-            outage = true;
-            continue;
-        };
-        // 과부하와 미등록 DOI를 구별합니다.
-        if !res.status().is_success() {
-            outage |= res.status().is_server_error() || res.status().as_u16() == 429;
-            continue;
-        }
-        // 형식 오류가 있는 API 응답은 채택하지 않습니다.
-        let Ok(v) = res.json::<Value>() else {
-            invalid = true;
-            continue;
-        };
-        // 레코드의 자료 유형을 확인합니다.
-        let kind = field(&v, "/message/type");
-        // 수요일 외에는 저널 논문만 채택합니다.
-        let allowed = kind == "journal-article"
-            || wed
-                && matches!(
-                    kind,
-                    "proceedings-article"
-                        | "report"
-                        | "book-chapter"
-                        | "posted-content"
-                        | "dataset"
-                        | "monograph"
-                        | "book"
-                        | "standard"
-                );
-        // 제목과 유형이 모두 일치한 자료만 모델에 노출합니다.
-        if allowed && normalized(field(&v, "/message/title/0")) == normalized(&p.title) {
-            papers.push(p);
-        }
-        // 목표 수량에서 멈춥니다.
-        if papers.len() == 10 {
-            break;
-        }
+    // 같은 DOI에 대해 새 검색이 철회·라이선스 변경을 알리면 이전 판정으로 덮지 않습니다.
+    rows.append(&mut previous);
+    let (papers, review) = assess(rows, wed, |p| {
+        let doi = p.doi.strip_prefix("https://doi.org/")?;
+        cr.get(
+            &mut cache,
+            format!("cr:{}", doi.to_lowercase()),
+            deadline,
+            || {
+                let mut url = reqwest::Url::parse("https://api.crossref.org/works/").unwrap();
+                url.path_segments_mut().unwrap().pop_if_empty().push(doi);
+                provider::request(client.get(url), false)
+            },
+            std::thread::sleep,
+        )
+    });
+    let saved = cache.save(path).is_ok();
+    let mut counts = std::collections::BTreeMap::new();
+    for item in &review {
+        *counts
+            .entry(item["grade"].as_str().unwrap())
+            .or_insert(0usize) += 1;
     }
-    // 검색 품질과 게시 가능성을 구분하는 상태를 결정합니다.
     let status = if !papers.is_empty() {
         "SEARCH_OK"
-    } else if limited > 0 && success < 3 {
+    } else if oa.retry_at.is_some() && oa.stopped {
         "OPENALEX_RATE_LIMITED"
-    } else if outage {
+    } else if oa.unavailable || cr.unavailable {
         "PROVIDER_UNAVAILABLE"
-    } else if invalid {
+    } else if oa.invalid || cr.invalid {
         "PROVIDER_INVALID_RESPONSE"
     } else {
         "SEARCH_GENUINE_EMPTY"
     };
-    // 부분 성공은 메타데이터에 표시합니다.
-    let degraded = if status == "SEARCH_GENUINE_EMPTY" {
-        false
-    } else {
-        limited > 0 || papers.len() < 10 || success < 3
-    };
-    // 후속 단계에서 동일한 지표를 저장하도록 묶습니다.
-    let metrics = json!({"status":status,"query_count":3,"request_count":requests,"rate_limited_count":limited,"success_count":success,"eligible_paper_count":papers.len(),"polite_pool_configured":!mail.is_empty()||!key.is_empty()});
-    // 호출자에게 검증 결과를 넘깁니다.
-    (papers, metrics, degraded)
+    let degraded = status != "SEARCH_GENUINE_EMPTY"
+        && (papers.len() < 10
+            || oa.rate_limited_count + cr.rate_limited_count > 0
+            || oa.unavailable
+            || cr.unavailable
+            || oa.invalid
+            || cr.invalid
+            || oa.fallback_hits > 0);
+    let metrics = json!({"status":status,"query_count":3,"request_count":oa.request_count,"rate_limited_count":oa.rate_limited_count,
+        "success_count":oa.success_count,"eligible_paper_count":papers.len(),"polite_pool_configured":!mail.is_empty(),
+        "api_key_configured":!key.trim().is_empty(),"openalex":oa,"crossref":cr,"cache_saved":saved,"grades":counts});
+    let output = json!({"report_date":date.0.to_string(),"topic":topic,"collected_at":crate::audit::now(),
+        "academic_search":metrics,"items":review});
+    std::fs::write(
+        format!("artifacts/paper-review-{}.json", date.0),
+        serde_json::to_vec_pretty(&output)?,
+    )?;
+    Ok((papers, metrics, degraded))
 }

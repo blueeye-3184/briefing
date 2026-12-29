@@ -21,6 +21,8 @@ concurrency:
 
 jobs:
   test:
+    needs: notify_start
+    if: ${{ !cancelled() }}
     name: Rust verification
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -31,6 +33,7 @@ jobs:
       - name: Verify and build
         run: |
           cargo fmt --check
+          bash tests/notify.sh
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
           cargo build --locked --release
@@ -47,6 +50,8 @@ jobs:
 
   briefing:
     name: Publish and verify Notion
+    outputs:
+      detail: ${{ steps.summary.outputs.detail }}
     needs: test
     if: >-
       ${{ needs.test.result == 'success' &&
@@ -77,6 +82,13 @@ jobs:
           created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.created_at')
           test -n "$created"
           echo "created=$created" >> "$GITHUB_OUTPUT"
+      - name: Restore public academic metadata
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        continue-on-error: true
+        with:
+          path: artifacts/academic-cache-v1.json
+          key: academic-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: academic-v1-
       - name: Publish requested briefing
         env:
           CREATED_AT: ${{ steps.clock.outputs.created }}
@@ -86,7 +98,7 @@ jobs:
           PARENT_PAGE_ID: ${{ secrets.PARENT_PAGE_ID }}
           OPENALEX_MAILTO: ${{ secrets.OPENALEX_MAILTO || 'blueeye.research@gmail.com' }}
           OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          BRIEFING_WORKFLOW_SLACK: '1'
         run: |
           if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
             bin/daily-briefing scheduled "$CREATED_AT"
@@ -95,10 +107,21 @@ jobs:
           else
             bin/daily-briefing run
           fi
+      - name: Save public academic metadata
+        if: always() && hashFiles('artifacts/paper-review-*.json') != ''
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        continue-on-error: true
+        with:
+          path: artifacts/academic-cache-v1.json
+          key: academic-v1-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Record final result
+        id: summary
         if: always()
         run: |
           if [[ -s artifacts/manifest.json ]]; then
+            jq -r '"detail=" + ([.run.status, (.failure.stage // empty), (if .paper_library then (if .paper_library.incomplete then "논문 DB 확인 필요" else "논문 DB 확인 완료" end) else empty end)] | join(" · "))' artifacts/manifest.json >> "$GITHUB_OUTPUT"
+            jq -r 'select(.paper_library) | "Paper Library · \(.paper_library.items // [] | group_by(.status) | map({key:.[0].status,value:length}) | from_entries | tojson) · 미일치 \(.paper_library.unmatched // 0)"' artifacts/manifest.json >> "$GITHUB_STEP_SUMMARY"
+            jq -r '.academic_search | select(.openalex) | "OpenAlex 429 \(.openalex.rate_limited_count)회 · Crossref 429 \(.crossref.rate_limited_count)회 · 캐시 \(.openalex.cache_hits + .crossref.cache_hits)건 · 이전 검색 재사용 \(.openalex.fallback_hits)건 · 분류 \(.grades|tojson)"' artifacts/manifest.json >> "$GITHUB_STEP_SUMMARY"
             jq -r 'if .schedule then "대상일 \(.run.report_date) · 예약 \(.schedule.due_at) · 생성 지연 \(.schedule.delay_seconds)초 · 전날 \(.schedule.previous_status // "미확인")" else empty end' artifacts/manifest.json >> "$GITHUB_STEP_SUMMARY"
             jq -r '[.run.topic, .run.status, .academic_search.status, .notion.status, (.failure.stage // "")] | join(" · ")' artifacts/manifest.json >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -110,4 +133,51 @@ jobs:
           path: |
             artifacts/run.log
             artifacts/manifest.json
+            artifacts/paper-review-*.json
           if-no-files-found: warn
+
+  notify_start:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Slack start
+        env:
+          PHASE: start
+          REPORT_DATE: ${{ inputs.report_date }}
+          GH_TOKEN: ${{ github.token }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: bash .github/scripts/notify.sh
+
+  notify_finish:
+    needs: [test, briefing]
+    if: always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Slack finish
+        env:
+          PHASE: finish
+          BUILD: ${{ needs.test.result }}
+          PUBLISH: ${{ needs.briefing.result }}
+          DETAIL: ${{ needs.briefing.outputs.detail }}
+          REPORT_DATE: ${{ inputs.report_date }}
+          GH_TOKEN: ${{ github.token }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: bash .github/scripts/notify.sh

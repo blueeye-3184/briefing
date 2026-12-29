@@ -197,7 +197,7 @@ impl Publisher<'_> {
             .timeout(std::time::Duration::from_secs(30))
     }
     // 커서를 끝까지 따라가 중복 또는 부분 페이지를 검사합니다.
-    fn children(&self, id: &str) -> Result<Vec<Value>> {
+    pub(crate) fn children(&self, id: &str) -> Result<Vec<Value>> {
         // 한 페이지를 넘는 기존 보고서 목록도 검색합니다.
         let mut items = Vec::new();
         // 첫 요청에는 커서가 없습니다.
@@ -407,7 +407,7 @@ fn verify_readback(expected: &[Value], actual: &[Value]) -> Result<()> {
     Ok(())
 }
 // 공급자가 붙이는 필드를 제외하고 게시 내용을 비교합니다.
-fn signature(v: &Value) -> (String, Vec<(String, Option<String>)>) {
+pub(crate) fn signature(v: &Value) -> (String, Vec<(String, Option<String>)>) {
     // JSON 블록의 실제 형식을 읽습니다.
     let kind = v["type"].as_str().unwrap_or_default();
     // 문자열과 URL을 쌍으로 비교합니다.

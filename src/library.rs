@@ -1,0 +1,270 @@
+//! 일일 브리핑에서 실제로 인용한 DOI만 별도 Notion 데이터베이스에 보관합니다.
+mod pdf;
+#[cfg(test)]
+#[path = "../tests/regression/library.rs"]
+mod regression;
+use crate::{
+    academic::Paper,
+    notion::{Publisher, signature},
+    schedule::ReportDate,
+};
+use anyhow::{Context, Result, ensure};
+use reqwest::{
+    Method,
+    blocking::{RequestBuilder, multipart},
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{collections::HashSet, time::Duration};
+
+fn text(s: &str) -> Value {
+    let chars: Vec<_> = s.chars().collect();
+    Value::Array(
+        chars
+            .chunks(950)
+            .map(|c| json!({"type":"text","text":{"content":c.iter().collect::<String>()}}))
+            .collect(),
+    )
+}
+
+fn request(n: &Publisher<'_>, method: Method, path: &str) -> RequestBuilder {
+    std::thread::sleep(Duration::from_millis(360));
+    n.client
+        .request(method, format!("https://api.notion.com/v1/{path}"))
+        .bearer_auth(&n.key)
+        .header("Notion-Version", "2025-09-03")
+        .timeout(Duration::from_secs(45))
+}
+fn response(req: RequestBuilder) -> Result<Value> {
+    let res = req.send().context("Notion 연결 실패")?;
+    ensure!(
+        res.status().is_success(),
+        "Notion HTTP {}",
+        res.status().as_u16()
+    );
+    res.json().context("Notion 응답 형식 오류")
+}
+fn source(n: &Publisher<'_>) -> Result<String> {
+    let root = n.children(&n.parent).context("보관함 위치 확인 실패")?;
+    let matches: Vec<_> = root
+        .iter()
+        .filter(|b| b.pointer("/child_database/title") == Some(&json!("Paper Library")))
+        .collect();
+    ensure!(matches.len() == 1, "Paper Library DB 한 개 필요");
+    let id = matches[0]["id"].as_str().context("DB ID 누락")?;
+    let db = response(request(n, Method::GET, &format!("databases/{id}")))?;
+    ensure!(
+        db["data_sources"].as_array().is_some_and(|a| a.len() == 1),
+        "데이터 원본 확인 필요"
+    );
+    Ok(db["data_sources"][0]["id"]
+        .as_str()
+        .context("원본 ID 누락")?
+        .into())
+}
+fn upload(n: &Publisher<'_>, bytes: Vec<u8>, name: &str) -> Result<String> {
+    let file = response(
+        request(n, Method::POST, "file_uploads")
+            .json(&json!({"mode":"single_part","filename":name,"content_type":"application/pdf"})),
+    )?;
+    let id = file["id"].as_str().context("파일 ID 누락")?;
+    let part = multipart::Part::bytes(bytes)
+        .file_name(name.to_owned())
+        .mime_str("application/pdf")?;
+    let sent = response(
+        request(n, Method::POST, &format!("file_uploads/{id}/send"))
+            .multipart(multipart::Form::new().part("file", part)),
+    )?;
+    ensure!(sent["status"] == "uploaded", "파일 전송 미완료");
+    Ok(id.to_owned())
+}
+
+fn eligible(license: &str) -> bool {
+    matches!(
+        license,
+        "cc0"
+            | "public-domain"
+            | "cc-by"
+            | "cc-by-sa"
+            | "cc-by-nd"
+            | "cc-by-nc"
+            | "cc-by-nc-sa"
+            | "cc-by-nc-nd"
+    )
+}
+fn topic(date: &ReportDate) -> String {
+    date.day().1.replace(',', "·")
+}
+fn link(id: &str, date: &ReportDate) -> Value {
+    json!({"type":"text","text":{"content":date.0.to_string(),"link":{"url":format!("https://www.notion.so/{}",id.replace('-',""))}}})
+}
+
+fn update_links(props: &Value, page: &str, date: &ReportDate) -> Result<Value> {
+    let mut changes = json!({});
+    let existing = props["관련 브리핑"]["rich_text"]
+        .as_array()
+        .context("브리핑 필드 누락")?;
+    if !existing
+        .iter()
+        .any(|r| r["text"]["link"]["url"] == link(page, date)["text"]["link"]["url"])
+    {
+        ensure!(existing.len() < 99, "브리핑 연결 한도");
+        let mut links = Vec::new();
+        for r in existing {
+            ensure!(r["type"] == "text", "기존 링크 수동 확인 필요");
+            links.push(json!({"type":"text","text":r["text"],"annotations":r["annotations"]}));
+        }
+        if !links.is_empty() {
+            links.push(json!({"text":{"content":" · "}}));
+        }
+        links.push(link(page, date));
+        changes["관련 브리핑"] = json!({"rich_text":links});
+    }
+    let tags = props["연구 주제"]["multi_select"]
+        .as_array()
+        .context("주제 필드 누락")?;
+    if !tags.iter().any(|v| v["name"] == topic(date)) {
+        let mut all: Vec<_> = tags.iter().map(|t| json!({"id":t["id"]})).collect();
+        all.push(json!({"name":topic(date)}));
+        changes["연구 주제"] = json!({"multi_select":all});
+    }
+    Ok(changes)
+}
+
+fn upsert(
+    n: &Publisher<'_>,
+    source: &str,
+    p: &Paper,
+    page: &str,
+    date: &ReportDate,
+) -> Result<&'static str> {
+    let doi = p.doi.to_lowercase();
+    let query = response(
+        request(n, Method::POST, &format!("data_sources/{source}/query"))
+            .json(&json!({"filter":{"property":"DOI","url":{"equals":doi}},"page_size":2})),
+    )?;
+    let items = query["results"].as_array().context("DOI 조회 실패")?;
+    ensure!(items.len() <= 1 && query["has_more"] == false, "DOI 중복");
+    let (existing, mut props) = if let Some(row) = items.first() {
+        let props = &row["properties"];
+        let changes = update_links(props, page, date)?;
+        let files = props["원문 PDF"]["files"]
+            .as_array()
+            .context("파일 필드 누락")?;
+        let id = row["id"].as_str().context("기존 ID 누락")?;
+        if !files.is_empty() && changes == json!({}) {
+            return Ok("existing");
+        }
+        (Some((id, !files.is_empty())), changes)
+    } else {
+        (
+            None,
+            json!({"논문 제목":{"title":text(&p.title)},"DOI":{"url":doi},"저자":{"rich_text":text(&p.authors.join(", "))},
+        "학술지":{"rich_text":text(&p.journal)},"발행 연도":{"number":p.year},"초록":{"rich_text":text(&p.summary)},
+        "연구 주제":{"multi_select":[{"name":topic(date)}]},"검증 등급":{"select":{"name":"Verified"}},
+        "분석 상태":{"select":{"name":"미분석"}},"관련 브리핑":{"rich_text":[link(page,date)]},
+        "출처 URL":{"url":p.oa_url},"라이선스":{"rich_text":text(&p.oa_license)}}),
+        )
+    };
+    let mut status = "existing";
+    let mut digest = None;
+    if !existing.is_some_and(|(_, has)| has) {
+        status = "link_only";
+        if let Some(url) = p.pdf_url.as_deref().filter(|_| eligible(&p.oa_license)) {
+            status = "check_pdf";
+            if let Ok(data) = pdf::download(url) {
+                let hash = format!("{:x}", Sha256::digest(&data));
+                let name = format!("{}-{}.pdf", p.year.unwrap_or_default(), &hash[..16]);
+                if let Ok(upload_id) = upload(n, data, &name) {
+                    props["원문 PDF"] = json!({"files":[{"name":name,"type":"file_upload","file_upload":{"id":upload_id}}]});
+                    props["SHA256"] = json!({"rich_text":text(&hash)});
+                    digest = Some(hash);
+                    status = "attached";
+                }
+            }
+        }
+        let label = match status {
+            "attached" => "첨부 완료",
+            "check_pdf" => "확인 필요",
+            _ => "링크만",
+        };
+        props["보관 상태"] = json!({"select":{"name":label}});
+        if let Some(row) = items.first()
+            && props.as_object().unwrap().len() == 1
+            && row["properties"]["보관 상태"]["select"]["name"] == label
+        {
+            return Ok(status);
+        }
+    }
+    let written = if let Some((id, _)) = existing {
+        response(
+            request(n, Method::PATCH, &format!("pages/{id}")).json(&json!({"properties":props})),
+        )?
+    } else {
+        response(request(n, Method::POST, "pages").json(
+            &json!({"parent":{"type":"data_source_id","data_source_id":source},"properties":props}),
+        ))?
+    };
+    let id = written["id"].as_str().context("등록 ID 누락")?;
+    let read = response(request(n, Method::GET, &format!("pages/{id}")))?;
+    let actual = &read["properties"];
+    ensure!(
+        actual["DOI"]["url"] == doi && update_links(actual, page, date)? == json!({}),
+        "등록 재조회 불일치"
+    );
+    if let Some(hash) = digest {
+        ensure!(
+            actual["원문 PDF"]["files"][0]["type"] == "file"
+                && actual["SHA256"]["rich_text"][0]["plain_text"] == hash,
+            "첨부 검증 실패"
+        );
+    }
+    Ok(status)
+}
+
+fn citations(blocks: &[Value]) -> HashSet<String> {
+    blocks
+        .iter()
+        .skip_while(|b| {
+            let (k, parts) = signature(b);
+            k != "heading_2"
+                || !parts
+                    .iter()
+                    .any(|(s, _)| s.contains("참고문헌") || s.contains("기술 자료"))
+        })
+        .flat_map(|b| signature(b).1)
+        .filter_map(|(_, url)| url)
+        .filter(|u| u.starts_with("https://doi.org/"))
+        .map(|s| s.to_lowercase())
+        .collect()
+}
+pub fn sync(
+    n: &Publisher<'_>,
+    date: &ReportDate,
+    page: &str,
+    blocks: &[Value],
+    papers: &[Paper],
+) -> Result<Value> {
+    let source = source(n)?;
+    let mut dois = citations(blocks);
+    ensure!(!dois.is_empty() || papers.is_empty(), "참고문헌 DOI 없음");
+    let mut results = Vec::new();
+    for p in papers {
+        if !dois.remove(&p.doi.to_lowercase()) {
+            continue;
+        }
+        let status = match upsert(n, &source, p, page, date) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("::warning::Paper Library {}", e);
+                "failed"
+            }
+        };
+        results.push(json!({"doi":p.doi,"status":status}));
+    }
+    let incomplete = !dois.is_empty()
+        || results
+            .iter()
+            .any(|r| matches!(r["status"].as_str(), Some("failed" | "check_pdf")));
+    Ok(json!({"incomplete":incomplete,"unmatched":dois.len(),"items":results}))
+}
