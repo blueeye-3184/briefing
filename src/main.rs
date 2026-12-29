@@ -13,7 +13,9 @@ fn main() -> anyhow::Result<()> {
         [cmd] if cmd == "pre-push" => maintenance::pre_push()?,
         // 릴리스 옵션은 기존 도구와 같은 이름을 사용합니다.
         [cmd, rest @ ..] if cmd == "release" => maintenance::release(rest)?,
-        [cmd, date] if cmd == "papers" => run::papers(&schedule::ReportDate::parse(date)?)?,
+        [cmd, date] if cmd == "papers" || cmd == "papers-history" => {
+            run::papers(&schedule::ReportDate::parse(date)?, cmd == "papers-history")?
+        }
         [cmd, date] if cmd == "sources" => run::sources(&schedule::ReportDate::parse(date)?)?,
         [cmd, date] if cmd == "library" => run::library(&schedule::ReportDate::parse(date)?)?,
         // 요일별 공식 1차 자료를 독립적으로 검증합니다.
@@ -38,7 +40,7 @@ fn main() -> anyhow::Result<()> {
         [cmd, date] if cmd == "inspect" => run::inspect(&schedule::ReportDate::parse(date)?)?,
         // 지원하지 않는 명령은 오류로 반환합니다.
         _ => anyhow::bail!(
-            "사용법: daily-briefing run [YYYY-MM-DD] | scheduled RFC3339 | title/inspect/preview/papers/library/sources YYYY-MM-DD | monthly-preview/monthly YYYY-MM"
+            "사용법: daily-briefing run [YYYY-MM-DD] | scheduled RFC3339 | title/inspect/preview/papers/papers-history/library/sources YYYY-MM-DD | monthly-preview/monthly YYYY-MM"
         ),
     }
     // 정상 종료를 운영체제에 전달합니다.

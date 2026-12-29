@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 // 오류에 안전한 단계 정보를 붙입니다.
 use anyhow::{Context, Result, ensure};
 // 날짜와 게시·감사 모듈을 연결합니다.
-use crate::{audit::Audit, notion::Publisher, schedule::ReportDate};
+use crate::{academic::Selection, audit::Audit, notion::Publisher, schedule::ReportDate};
 
 // 공백만 있는 필수 설정도 누락으로 처리합니다.
 fn setting(name: &str) -> Result<String> {
@@ -43,8 +43,16 @@ pub fn sources(date: &ReportDate) -> Result<()> {
     Ok(())
 }
 // 게시 키나 Gemini 없이 수집 결과만 확인합니다.
-pub fn papers(date: &ReportDate) -> Result<()> {
-    let (_, metrics, degraded) = crate::academic::search(&http()?, date)?;
+pub fn papers(date: &ReportDate, with_history: bool) -> Result<()> {
+    let (_, metrics, degraded) = crate::academic::search(
+        &http()?,
+        date,
+        if with_history {
+            Selection::Daily
+        } else {
+            Selection::Standalone
+        },
+    )?;
     println!(
         "{}",
         serde_json::to_string_pretty(
@@ -228,7 +236,8 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
     // 수요일의 공개 기술자료 조건을 적용합니다.
     let wed = date.day().0 == "수요일";
     // OpenAlex와 Crossref 교차 검증을 수행합니다.
-    let (mut papers, mut metrics, mut degraded) = crate::academic::search(&client, date)?;
+    let (mut papers, mut metrics, mut degraded) =
+        crate::academic::search(&client, date, Selection::Daily)?;
     // 공급자 실패와 진짜 검색 결과 0건을 분리합니다.
     let unavailable = matches!(
         metrics["status"].as_str(),
@@ -241,6 +250,8 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
         // 대체 자료 사용을 표시합니다.
         degraded = true;
         // 게시되는 실제 자료 수를 기록합니다.
+        metrics["citation_history"]["not_seen"] = serde_json::Value::Null;
+        metrics["citation_history"]["status"] = json!("fixed_materials");
         metrics["eligible_paper_count"] = json!(papers.len());
         // 운영자에게 대체 경로 진입을 알립니다.
         audit.log("수요일 지정 자료 적용")?;
@@ -268,6 +279,14 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
             .div_ceil(3600);
         content = format!(
             "검색 제한으로 최대 {hours}시간 전에 수집한 OpenAlex 결과를 함께 사용했습니다.\n\n{content}"
+        );
+    }
+    let history = &audit.data["academic_search"]["citation_history"];
+    if let Some(fresh) = history["not_seen"].as_u64() {
+        let checked = history["checked"].as_array().map_or(0, Vec::len);
+        content = format!(
+            "직전 4주 같은 주제 중 {checked}회 대조 · 확인한 회차에서 미인용 {fresh}편 · 재인용 {}편\n\n{content}",
+            history["reused"]
         );
     }
     audit.stage = "SUPPLEMENT";
@@ -329,7 +348,8 @@ pub fn library(date: &ReportDate) -> Result<()> {
         .inspect(date)
         .map_err(|_| anyhow::anyhow!("브리핑 조회 실패"))?
         .context("게시본 없음")?;
-    let (papers, _, _) = crate::academic::search(&client, date)?;
+    let target = crate::library::citations(&blocks);
+    let (papers, _, _) = crate::academic::search(&client, date, Selection::Published(&target))?;
     let report = crate::library::sync(&publisher, date, &id, &blocks, &papers)?;
     let bytes = serde_json::to_string_pretty(&report)?;
     std::fs::write(format!("artifacts/paper-library-{}.json", date.0), &bytes)?;

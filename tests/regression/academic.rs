@@ -102,6 +102,7 @@ fn duplicate_and_unverified_items_stay_out_of_citations() {
             repeated,
         ],
         false,
+        &History::default(),
         |p| {
             calls += 1;
             (!p.doi.ends_with("unavailable")).then(registered)
@@ -132,7 +133,75 @@ fn crossref_type_and_retraction_safety() {
     assert_eq!(review::classify(&p, &m, true).0, Grade::Verified);
     let mut revoked = sample();
     revoked["is_retracted"] = json!(true);
-    let (papers, review) = assess(vec![revoked, sample()], false, |_| panic!("revoked DOI"));
+    let (papers, review) = assess(vec![revoked, sample()], false, &History::default(), |_| {
+        panic!("revoked DOI")
+    });
     assert!(papers.is_empty());
     assert_eq!(review[0]["grade"], "Rejected");
+}
+
+#[test]
+fn uncited_first_then_least_frequent_and_oldest() {
+    let mut h = History::default();
+    let mut rows = Vec::new();
+    for i in 0..13 {
+        let mut row = sample();
+        let id = format!("https://doi.org/10.0000/{i}");
+        row["doi"] = json!(id);
+        let date = |d| chrono::NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        match i {
+            0 => {
+                h.cited.insert(id, vec![date(15), date(8)]);
+            }
+            1 => {
+                h.cited.insert(id, vec![date(22)]);
+            }
+            2 => {
+                h.cited.insert(id, vec![date(1)]);
+            }
+            _ => {}
+        }
+        rows.push(row);
+    }
+    let (papers, items) = assess(rows, false, &h, |p| {
+        if p.doi.ends_with("/3") {
+            return None;
+        }
+        let mut m = registered();
+        m["DOI"] = json!(p.doi.trim_start_matches("https://doi.org/"));
+        Some(m)
+    });
+    assert_eq!(papers.len(), 10);
+    assert!(papers[0].doi.ends_with("/4"));
+    assert!(papers[9].doi.ends_with("/2"));
+    assert_eq!(items[0]["grade"], "Unverified");
+    assert_eq!(items[11]["grade"], "NotChecked");
+    assert_eq!(items[12]["prior_count"], 2);
+}
+
+#[test]
+fn alternate_topic_results_without_relaxing_verification() {
+    assert!(!green_building(
+        "Comparative Analysis of Construction Technology Content in Textbooks"
+    ));
+    assert!(!green_building("친환경 농산물 구매 의도"));
+    assert!(green_building("Mass-Timber Buildings"));
+    assert!(green_building("현대 황토 건축"));
+    let rows = (0..5)
+        .map(|i| {
+            let mut row = sample();
+            row["doi"] = json!(format!("https://doi.org/10.0000/{i}"));
+            row["topic_position"] = json!(i % 2);
+            row["off_topic"] = json!(i == 4);
+            row
+        })
+        .collect();
+    let (papers, review) = assess(rows, false, &History::default(), |p| {
+        let mut m = registered();
+        m["DOI"] = json!(p.doi.trim_start_matches("https://doi.org/"));
+        Some(m)
+    });
+    assert_eq!(papers.len(), 4);
+    assert!(papers[1].doi.ends_with("/2"));
+    assert_eq!(review[2]["check"]["reason"], "topic_mismatch");
 }

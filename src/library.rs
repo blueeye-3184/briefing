@@ -228,7 +228,7 @@ fn upsert(
     Ok(status)
 }
 
-fn citations(blocks: &[Value]) -> HashSet<String> {
+pub(crate) fn citations(blocks: &[Value]) -> HashSet<String> {
     blocks
         .iter()
         .skip_while(|b| {
