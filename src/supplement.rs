@@ -126,17 +126,21 @@ pub fn collect(client: &Client, date: &ReportDate) -> Result<Value> {
     let p = &policies[date.0.weekday().num_days_from_monday() as usize];
     let official = official::collect(date)?;
     let mut gov = Vec::new();
+    let mut statistics = Vec::new();
     for r in official["official_sources"]
         .as_array()
         .into_iter()
         .flatten()
     {
         let title = clean(r["title"].as_str().unwrap_or(""));
-        if let Some(kw) = relevant(&title, p) {
+        if r["source_type"] == "statistics" && date.0.weekday() == chrono::Weekday::Mon {
+            statistics.push(json!({"url":r["url"],"title":title,"publisher":r["publisher"],"published_at":"","keyword":"전월 통계"}));
+        } else if let Some(kw) = relevant(&title, p) {
             gov.push(json!({"url":r["url"],"title":title,"publisher":r["publisher"],"published_at":r["published_at"],"keyword":kw}));
         }
     }
     gov.truncate(3);
+    gov.extend(statistics);
     let mut feeds = Vec::new();
     let mut news = Vec::new();
     let mut seen = HashSet::new();
@@ -173,6 +177,15 @@ pub fn render(log: &Value) -> String {
         for r in rows {
             let get = |k: &str| r[k].as_str().unwrap_or("");
             let url = get("url").replace('(', "%28").replace(')', "%29");
+            if get("keyword") == "전월 통계" {
+                out.push_str(&format!(
+                    "- [{}]({}) · {}\n",
+                    clean(get("title")),
+                    url,
+                    get("publisher")
+                ));
+                continue;
+            }
             out.push_str(&format!(
                 "- [{}]({}) · {} · {} · {}\n",
                 clean(get("title")),
@@ -216,4 +229,14 @@ fn rss_boundaries() {
     assert_eq!(news.len(), 1);
     assert_eq!(news[0]["url"], "https://www.yna.co.kr/view/id");
     assert!(render(&json!({"news":news})).contains("목조 건축 정책"));
+}
+
+#[test]
+fn monthly_statistics_do_not_imply_a_publication_day() {
+    let md = render(
+        &json!({"official":[{"keyword":"전월 통계","title":"2026-11 주민등록인구 · 구미 200명 · 김천 100명","publisher":"KOSIS","url":"https://kosis.kr/" }]}),
+    );
+    assert!(md.contains("구미 200명 · 김천 100명](https://kosis.kr/) · KOSIS"));
+    assert!(!md.contains("2026-11-01"));
+    assert!(crate::notion::blocks(&md).is_ok());
 }

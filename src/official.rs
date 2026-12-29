@@ -1,3 +1,4 @@
+mod stats;
 // 운영 코드를 직접 호출하는 회귀 검사를 테스트 빌드에만 포함합니다.
 #[cfg(test)]
 #[path = "../tests/regression/official.rs"]
@@ -23,13 +24,13 @@ const SOURCES: [(&str, &str, &str); 9] = [
     (
         "kosis_official_api",
         "통계청 국가통계포털(KOSIS)",
-        "https://kosis.kr/openapi/statisticsData.do",
+        "https://kosis.kr/openapi/Param/statisticsParameterData.do",
     ),
     // 한국부동산원 거래가격지수입니다.
     (
         "reb_rone_api",
         "한국부동산원 R-ONE",
-        "https://www.reb.or.kr/r-one/openapi/statistics.do",
+        "https://www.reb.or.kr/r-one/openapi/SttsApiTblData.do",
     ),
     // 공공데이터포털 실거래 조회입니다.
     (
@@ -359,7 +360,7 @@ fn parse(index: usize, body: &str) -> Result<Vec<Candidate>> {
                     excerpt: format!(
                         "{publisher} 실거래 단지 {title} 거래시점 {date} 거래금액 {val}만원"
                     ),
-                    url: "https://www.data.go.kr/data/15134761/openapi.do".into(),
+                    url: "https://www.data.go.kr/data/15126469/openapi.do".into(),
                     kind: "statistics",
                     metadata: row.clone(),
                 }
@@ -413,6 +414,7 @@ fn fetch(
     date: &ReportDate,
     allowed: &[String],
     deadline: std::time::Instant,
+    region: &str,
 ) -> Result<String> {
     // 프록시·리디렉션을 통한 도메인 이탈을 방지합니다.
     let client = Client::builder()
@@ -425,7 +427,7 @@ fn fetch(
     // 필요한 API 키만 환경에서 가져옵니다.
     for (i, name, param) in [
         (0, "KOSIS_API_KEY", "apiKey"),
-        (1, "REB_API_KEY", "authKey"),
+        (1, "REB_API_KEY", "KEY"),
         (2, "DATA_GO_KR_API_KEY", "serviceKey"),
     ] {
         if i == index {
@@ -434,26 +436,38 @@ fn fetch(
             url.query_pairs_mut().append_pair(param, key.trim());
         }
     }
-    // 기간이 있는 통계는 복구 대상 날짜의 월을 조회합니다.
-    match index {
-        0 => {
-            url.query_pairs_mut().extend_pairs([
+    if index < 3 {
+        let month = stats::period(date)?;
+        let fields: &[(&str, &str)] = match index {
+            0 => &[
                 ("method", "getList"),
                 ("format", "json"),
-                ("userStatsId", "gumi_housing_stats"),
-            ]);
-        }
-        1 => {
-            url.query_pairs_mut()
-                .extend_pairs([("statId", "A_2026_01"), ("format", "json")]);
-        }
-        2 => {
-            url.query_pairs_mut().extend_pairs([
-                ("LAWD_CD", "47190"),
-                ("DEAL_YMD", &date.0.format("%Y%m").to_string()),
-            ]);
-        }
-        _ => {}
+                ("jsonVD", "Y"),
+                ("orgId", "101"),
+                ("tblId", "DT_1B040A3"),
+                ("itmId", "T20"),
+                ("objL1", "47190+47150"),
+                ("prdSe", "M"),
+                ("startPrdDe", &month),
+                ("endPrdDe", &month),
+            ],
+            1 => &[
+                ("Type", "json"),
+                ("STATBL_ID", "A_2024_00045"),
+                ("DTACYCLE_CD", "MM"),
+                ("START_WRTTIME", &month),
+                ("END_WRTTIME", &month),
+                ("pIndex", "1"),
+                ("pSize", "1000"),
+            ],
+            _ => &[
+                ("LAWD_CD", region),
+                ("DEAL_YMD", &month),
+                ("pageNo", "1"),
+                ("numOfRows", "1"),
+            ],
+        };
+        url.query_pairs_mut().extend_pairs(fields.iter().copied());
     }
     // 리디렉션마다 허용 도메인을 다시 검증합니다.
     for _ in 0..6 {
@@ -494,6 +508,7 @@ fn fetch(
         }
         // 새 URL은 다음 반복에서 다시 검증합니다.
         if response.status().is_redirection() {
+            ensure!(index >= 3, "통계 API 주소 변경 확인 필요");
             url = url.join(
                 response
                     .headers()
@@ -557,7 +572,12 @@ pub fn collect(date: &ReportDate) -> Result<Value> {
             continue;
         }
         // 수집·스키마 실패가 정상 빈 결과로 집계되지 않게 합니다.
-        let items = match fetch(i, date, &allowed, deadline).and_then(|body| parse(i, &body)) {
+        let result = if i < 3 {
+            stats::collect(i, date, &allowed, deadline)
+        } else {
+            fetch(i, date, &allowed, deadline, "").and_then(|body| parse(i, &body))
+        };
+        let items = match result {
             Ok(v) => v,
             Err(e) => {
                 failures += 1;
