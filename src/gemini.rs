@@ -2,6 +2,7 @@
 #[cfg(test)]
 #[path = "../tests/regression/gemini.rs"]
 mod regression;
+mod semantic;
 // Gemini 호출 시 남은 전체 생성 시간을 계산합니다.
 use std::time::{Duration, Instant};
 // JSON 요청과 응답에 공통 타입을 사용합니다.
@@ -54,6 +55,7 @@ fn generate_with(
     // 자료 배열을 운영 템플릿에 적용합니다.
     let mut prompt = prompt(&templates, date.day().1, papers, degraded, wed);
     if !papers.is_empty() {
+        prompt.push_str("\n초록의 수치와 단위(%와 %p, t-C와 tCO₂), 분모, 평균·최댓값, 비교 기준, 표본과 연구 조건을 보존하십시오. 시뮬레이션을 관측으로, 상관관계를 인과로 단정하지 마십시오. 불확실한 결과는 생략하고 실무 제안은 명시하십시오.");
         let noun = if wed { "자료" } else { "논문" };
         prompt.push_str(&format!("\n각 연구 결과 바로 뒤에 [{noun} 1] 형식으로 실제 입력 번호를 붙이십시오. 복수 근거는 [{noun} 1, 2]처럼 표시하십시오. 초록에 없는 수치·쪽·표 번호를 만들지 말고 해석과 검증 대기 사항을 구분하십시오."));
     }
@@ -62,7 +64,8 @@ fn generate_with(
     // 운영 작업 시간 중 게시를 위한 시간을 별도로 남깁니다.
     let deadline = Instant::now() + Duration::from_secs(600);
     // 일시적 실패만 다음 모델로 넘깁니다.
-    for model in MODELS {
+    let mut rejected = false;
+    'models: for (model_index, &model) in MODELS.iter().enumerate() {
         // 원문 생성은 첫 번째 단계입니다.
         let mut contents = prompt.clone();
         // 첫 축약도 길면 같은 시간 예산 안에서 한 번 더 압축합니다.
@@ -72,7 +75,7 @@ fn generate_with(
             // 요청이 끝나기 전부터 진행 중인 시도가 보입니다.
             let rows = audit.data["gemini_attempts"].as_array_mut().unwrap();
             // 기존 필드에 시도 시작 시각을 추가합니다.
-            rows.push(json!({"model":format!("models/{model}"),"attempt_type":kind,"outcome":"RUNNING","output_limit":MAX_OUTPUT_TOKENS,"char_count":null,"elapsed_seconds":0,"started_at":crate::audit::now()}));
+            rows.push(json!({"model":format!("models/{model}"),"attempt_type":kind,"outcome":"RUNNING","output_limit":MAX_OUTPUT_TOKENS,"char_count":null,"elapsed_seconds":0,"started_at":crate::audit::now(),"prompt_sha256":format!("{:x}",Sha256::digest(contents.as_bytes()))}));
             // 시도 위치는 배열 재할당 뒤에도 안전합니다.
             let index = rows.len() - 1;
             // 외부 호출 전에 시도 정보를 저장합니다.
@@ -95,12 +98,45 @@ fn generate_with(
                     if count <= MAX_BODY_CHARS {
                         // 모델 성공을 기록합니다.
                         row["outcome"] = json!("SUCCESS");
+                        let mut body = text.trim().to_owned();
+                        if papers.is_empty() {
+                            audit.data["semantic_review"] = json!({"status":"NO_SOURCES"});
+                        } else {
+                            audit.stage = "SEMANTIC_REVIEW";
+                            let verdict = semantic::review(
+                                &body,
+                                papers,
+                                &MODELS[model_index..],
+                                deadline,
+                                audit,
+                                &mut request,
+                            )?;
+                            if verdict["status"] == "REJECTED" {
+                                anyhow::ensure!(!rejected, "의미 대조에서 두 차례 불일치 감지");
+                                rejected = true;
+                                prompt.push_str("\n이전 검토에서 근거 불일치가 감지되었습니다. 초록에 직접 근거가 있는 결과로만 보수적으로 다시 작성하십시오.");
+                                anyhow::ensure!(
+                                    model != MODELS[MODELS.len() - 1],
+                                    "의미 대조 불일치 후 대체 모델 없음"
+                                );
+                                audit.stage = "GEMINI_GENERATION";
+                                continue 'models;
+                            }
+                            if verdict["status"] == "PENDING" {
+                                body = semantic::annotate(&body, &verdict);
+                                anyhow::ensure!(
+                                    body.chars().count() <= MAX_BODY_CHARS,
+                                    "검증 표시 후 본문 길이 초과"
+                                );
+                                println!("::warning::초록 대조 후 원문 검증 대기 항목이 있습니다");
+                            }
+                        }
                         // 생성 결과를 저장합니다.
                         audit.save()?;
                         // 검증된 출처는 모델 생성 뒤에 직접 결합합니다.
                         return Ok(format!(
                             "{}{}\n\n---\n**🛡️ Governance Verification Matrix**\n- **Protocol**: IRD-DP v6.2\n- **Peer-Review Status**: {} / 10\n- **Model Used**: models/{model}\n- **Timestamp**: {}\n- **Audit Trail**: [View Public Logs](https://github.com/blueeye-3184/briefing/blob/main/docs/history/04.Data_Collection_Log.md)",
-                            text.trim(),
+                            body,
                             references(&templates, papers, wed),
                             papers.len(),
                             crate::audit::now()
@@ -179,6 +215,10 @@ fn call(
         if method == "generateContent" {
             payload["generationConfig"] =
                 json!({"temperature":0.2,"maxOutputTokens":MAX_OUTPUT_TOKENS});
+            if audit.stage == "SEMANTIC_REVIEW" {
+                payload["generationConfig"]["responseMimeType"] = json!("application/json");
+                payload["generationConfig"]["temperature"] = json!(0);
+            }
         }
         // 요청을 보내기 직전에 메서드와 모델을 남깁니다.
         audit
