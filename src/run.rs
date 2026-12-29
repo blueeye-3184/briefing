@@ -304,6 +304,14 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
         }
         Err(_) => audit.data["supplement"] = json!({"error":"collection_failed"}),
     }
+    let today = ReportDate::today().0;
+    if date.0 < today && audit.data.get("schedule").is_none() {
+        content = format!(
+            "복구 안내 · {} 회차를 {today}에 다시 작성했습니다. 복구 시점에 확보한 자료를 사용했으며 대상일 이후 공개된 연구가 포함될 수 있습니다.\n\n{content}",
+            date.0
+        );
+        audit.data["run"]["reconstructed_at"] = json!(today.to_string());
+    }
     audit.stage = "NOTION_RENDER";
     // 보고서 길이와 공급자 품질 상태를 기록합니다.
     audit.data["report"] = json!({"body_length":content.chars().count(),"quality_state":if degraded{"DEGRADED"}else{"NORMAL"}});

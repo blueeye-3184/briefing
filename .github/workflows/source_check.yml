@@ -1,0 +1,72 @@
+name: Verify regional sources
+on:
+  workflow_dispatch:
+    inputs:
+      monday:
+        description: '검증할 월요일 YYYY-MM-DD (전월 통계 조회)'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  sources:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      MONDAY: ${{ inputs.monday }}
+      TZ: Asia/Seoul
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check date and build
+        id: build
+        shell: bash
+        run: |
+          [[ "$MONDAY" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
+          [[ "$(date -d "$MONDAY" +%u)" == 1 && "$MONDAY" < "$(date -d tomorrow +%F)" ]]
+          cargo build --locked 2>&1 | tee build.log
+      - name: Read public sources only
+        id: collect
+        env:
+          KOSIS_API_KEY: ${{ secrets.KOSIS_API_KEY }}
+          REB_API_KEY: ${{ secrets.REB_API_KEY }}
+          DATA_GO_KR_API_KEY: ${{ secrets.DATA_GO_KR_API_KEY }}
+        run: target/debug/daily-briefing sources "$MONDAY" > /dev/null
+      - name: Verify all three statistics and ministry coverage
+        if: always()
+        env:
+          BUILD: ${{ steps.build.outcome }}
+          COLLECT: ${{ steps.collect.outcome }}
+        shell: bash
+        run: |
+          echo "# 공식 자료 시험 · $GITHUB_RUN_ID / $GITHUB_RUN_ATTEMPT" > source-check.md
+          echo "빌드 $BUILD · 수집 $COLLECT" >> source-check.md
+          if [[ "$COLLECT" != success ]]; then
+            echo '날짜, 빌드 로그 및 수집 단계 확인 필요' >> source-check.md
+            cat source-check.md >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          f="artifacts/sources-$MONDAY.json"
+          echo "대상일 $MONDAY" >> source-check.md
+          jq -r '.providers[] | "- \(.id) · \(.accepted)건 · \(.reason // "정상")"' "$f" >> source-check.md
+          jq -r '.official[] | select(.keyword=="전월 통계") | "- \(.publisher) · \(.title)"' "$f" >> source-check.md
+          jq -r '.feeds[] | "- \(.feed) · \(.error // "수신 정상")"' "$f" >> source-check.md
+          cat source-check.md >> "$GITHUB_STEP_SUMMARY"
+          jq -e '
+            (.providers | map(select(.accepted > 0 and .reason == null) | .id)) as $ok |
+            ((["kosis_official_api","reb_rone_api","data_go_kr_api"] - $ok) | length == 0)
+            and ($ok | any(. == "molit_official_rss" or . == "molit_policy_portal"))
+            and ([.official[] | select(.keyword=="전월 통계")] | length == 3)
+          ' "$f"
+      - name: Keep test evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: source-check-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            source-check.md
+            build.log

@@ -54,6 +54,31 @@ fn block(kind: &str, nodes: Vec<Value>) -> Value {
 }
 // 한국어와 이모지의 경계를 보존하며 본문을 블록으로 바꿉니다.
 pub fn blocks(content: &str) -> Result<Vec<Value>> {
+    let rendered = render_blocks(content)?;
+    for item in &rendered {
+        let kind = item["type"].as_str().unwrap_or_default();
+        if let Some(nodes) = item[kind]["rich_text"].as_array() {
+            ensure!(nodes.len() <= 100, "Notion 블록의 텍스트 조각 100개 초과");
+            for node in nodes {
+                for path in ["/text/content", "/text/link/url"] {
+                    if let Some(value) = node.pointer(path).and_then(Value::as_str) {
+                        ensure!(
+                            value.encode_utf16().count() <= 2000,
+                            "Notion 텍스트 또는 URL 길이 초과"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // 제목과 부모 정보가 포함된 최종 요청도 create에서 별도로 확인합니다.
+    ensure!(
+        serde_json::to_vec(&rendered)?.len() <= 495_000,
+        "Notion 본문 전송 크기 초과"
+    );
+    Ok(rendered)
+}
+fn render_blocks(content: &str) -> Result<Vec<Value>> {
     // 먼저 기존 Markdown 줄 구조를 유지합니다.
     let mut out = Vec::new();
     // 공백 줄은 Notion 블록을 차지하지 않습니다.
@@ -120,6 +145,16 @@ pub fn blocks(content: &str) -> Result<Vec<Value>> {
     if out.len() <= 90 {
         return Ok(out);
     }
+    let compact = compact_blocks(&out, false);
+    if compact.len() <= 90 {
+        return Ok(compact);
+    }
+    // 두 번째 시도에서만 소제목을 독립 행으로 남겨 주변 문단과 묶습니다.
+    let compact = compact_blocks(&out, true);
+    ensure!(compact.len() <= 90, "Notion 90블록 한도 초과");
+    Ok(compact)
+}
+fn compact_blocks(out: &[Value], merge_subheadings: bool) -> Vec<Value> {
     // 긴 보고서는 기존처럼 일반 문단과 목록만 합칩니다.
     let mut compact = Vec::new();
     // 합치고 있는 rich_text 노드를 모읍니다.
@@ -134,7 +169,8 @@ pub fn blocks(content: &str) -> Result<Vec<Value>> {
         if matches!(
             kind,
             "paragraph" | "numbered_list_item" | "bulleted_list_item"
-        ) {
+        ) || (merge_subheadings && kind == "heading_3")
+        {
             // 링크 노드를 그대로 복사합니다.
             let nodes = b[kind]["rich_text"].as_array().unwrap();
             // 합친 뒤의 본문 길이를 구합니다.
@@ -166,17 +202,14 @@ pub fn blocks(content: &str) -> Result<Vec<Value>> {
                 length = 0;
             }
             // 원래 제목이나 구분선을 보존합니다.
-            compact.push(b);
+            compact.push(b.clone());
         }
     }
     // 마지막 문단을 저장합니다.
     if !pending.is_empty() {
         compact.push(block("paragraph", pending));
     }
-    // 과도한 보고서는 자르는 대신 게시 전에 중단합니다.
-    ensure!(compact.len() <= 90, "Notion 90블록 한도 초과");
-    // 모든 본문이 담긴 블록 배열을 반환합니다.
-    Ok(compact)
+    compact
 }
 
 // 인증된 연결과 게시 위치를 한데 보관합니다.
@@ -283,6 +316,10 @@ impl Publisher<'_> {
     pub(crate) fn create(&self, parent: &str, title: &str, children: &[Value]) -> Result<String> {
         // 제목과 본문을 동일한 생성 요청에 포함합니다.
         let body = json!({"parent":{"page_id":parent},"properties":{"title":{"title":[{"text":{"content":title}}]}},"children":children});
+        ensure!(
+            serde_json::to_vec(&body)?.len() <= 500_000,
+            "Notion 페이지 생성 요청 500KB 초과"
+        );
         // HTTP 성공 및 반환 ID를 모두 확인합니다.
         let page: Value = self
             .request(reqwest::Method::POST, "pages")

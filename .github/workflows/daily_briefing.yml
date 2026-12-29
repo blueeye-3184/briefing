@@ -154,7 +154,7 @@ jobs:
               (if .supplement then "- 공식 자료 및 RSS \(.supplement|tojson)" else empty end),
               (if .academic_search.citation_history then "- 직전 4주 인용 대조 \(.academic_search.citation_history|tojson)" else empty end),
               "## Gemini 요청",
-              (.gemini_attempts[]? | "- \(.started_at) · \(.model) · \(.attempt_type) · \(.outcome) · \(.elapsed_seconds)초"),
+              (.gemini_attempts[]? | "- \(.started_at) · \(.model) · \(.attempt_type) · \(.outcome) · \(.elapsed_seconds)초 · \(.char_count // "-")자 · 종료 \(.finish_reason // "-") · 응답 \(.output_tokens // "-")토큰 · 요청 한도 \(.output_limit // "-")토큰"),
               "## 논문 보관",
               (if .paper_library.error then "- \(.paper_library.error)" else empty end),
               (.paper_library.items[]? | "- \(.doi) · \(.status)", (.events[]? | "  - \(.at) · \(.stage) · \(.detail)"))
