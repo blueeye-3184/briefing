@@ -235,6 +235,33 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
             return Ok("PUBLISHED_TEXT");
         }
     }
+    if let Some(n) = &notion
+        && std::env::var("BRIEFING_PHASE").as_deref() == Ok("resume")
+    {
+        audit.stage = "RESTORE";
+        let ready: Ready = serde_json::from_reader(std::fs::File::open("ready/report.json")?)?;
+        ready.validate(date)?;
+        for key in [
+            "academic_search",
+            "report",
+            "traceability",
+            "verification",
+            "supplement",
+            "pdf_review",
+            "semantic_review",
+            "gemini_attempts",
+        ] {
+            if let Some(value) = ready.audit.get(key) {
+                audit.data[key] = value.clone();
+            }
+        }
+        audit.data["prepared_run"] = ready.audit["run"].clone();
+        let mut files = crate::verification::pdf::Files::new();
+        for (index, doi) in ready.pdf_keys.into_iter().enumerate() {
+            files.insert(doi, std::fs::read(format!("ready/{index}.pdf"))?);
+        }
+        return publish(n, date, audit, ready.blocks, ready.papers, files);
+    }
     // 생성 키는 외부 검색을 시작하기 전에 검증합니다.
     let key = setting("GEMINI_API_KEY")?;
     // 검색 단계로 상태를 이동합니다.
@@ -332,6 +359,74 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
         std::fs::write("artifacts/preview.md", content)?;
         return Ok("PREVIEW");
     };
+    if std::env::var("BRIEFING_PHASE").as_deref() == Ok("prepare") {
+        audit.stage = "PREPARE";
+        std::fs::create_dir("ready")?;
+        let mut pdf_keys = Vec::new();
+        for (index, (doi, bytes)) in pdf.files.into_iter().enumerate() {
+            std::fs::write(format!("ready/{index}.pdf"), bytes)?;
+            pdf_keys.push(doi);
+        }
+        let ready = Ready {
+            blocks,
+            papers,
+            pdf_keys,
+            audit: audit.data.clone(),
+        };
+        ready.validate(date)?;
+        serde_json::to_writer(std::fs::File::create("ready/report.json")?, &ready)?;
+        return Ok("PREPARED");
+    }
+    publish(&n, date, audit, blocks, papers, pdf.files)
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Ready {
+    blocks: Vec<serde_json::Value>,
+    papers: Vec<crate::academic::Paper>,
+    pdf_keys: Vec<String>,
+    audit: serde_json::Value,
+}
+
+impl Ready {
+    fn validate(&self, date: &ReportDate) -> Result<()> {
+        ensure!(
+            self.audit["run"]["report_date"] == date.0.to_string()
+                && self.audit["run"]["topic"] == date.day().1
+                && !self.blocks.is_empty(),
+            "준비본 날짜·주제·본문 확인 필요"
+        );
+        Ok(())
+    }
+}
+
+#[test]
+fn prepared_date_is_bound() {
+    let date = ReportDate::parse("2026-12-30").unwrap();
+    let mut ready = Ready {
+        blocks: vec![json!({})],
+        papers: vec![],
+        pdf_keys: vec![],
+        audit: json!({"run":{"report_date":"2026-12-30","topic":date.day().1}}),
+    };
+    assert!(ready.validate(&date).is_ok());
+    assert!(
+        ready
+            .validate(&ReportDate::parse("2027-01-06").unwrap())
+            .is_err()
+    );
+    ready.blocks.clear();
+    assert!(ready.validate(&date).is_err());
+}
+
+fn publish(
+    n: &Publisher<'_>,
+    date: &ReportDate,
+    audit: &mut Audit,
+    blocks: Vec<serde_json::Value>,
+    papers: Vec<crate::academic::Paper>,
+    files: crate::verification::pdf::Files,
+) -> Result<&'static str> {
     // 게시 단계 시작을 명시합니다.
     audit.stage = "NOTION_PUBLISH";
     audit.data["notion"]["expected_body_sha256"] = json!(crate::notion::body_digest(&blocks)?);
@@ -346,7 +441,7 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
     audit.save()?;
     if !papers.is_empty() && audit.data["academic_search"]["status"] == "SEARCH_OK" {
         audit.stage = "PAPER_LIBRARY";
-        let report = crate::library::sync(&n, date, &id, &blocks, &papers, pdf.files)
+        let report = crate::library::sync(n, date, &id, &blocks, &papers, files)
             .unwrap_or_else(|e| json!({"incomplete":true,"error":e.to_string()}));
         if report["incomplete"] == true {
             println!("::warning::Paper Library 확인 필요");
