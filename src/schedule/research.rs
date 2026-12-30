@@ -49,11 +49,11 @@ pub const TOPICS: [(&str, [&str; 3]); 7] = [
         ],
     ),
     (
-        "구조부재 열전달과 열응력 유한요소 해석",
+        "구조부재 열전달·열응력 유한요소 해석과 FDS–OpenSees·Abaqus 연계",
         [
             "구조부재 화재 열해석",
-            "thermal structural fire finite element",
-            "fire resistance numerical simulation beams",
+            "FDS OpenSees structural fire",
+            "FDS Abaqus structural fire",
         ],
     ),
     (
@@ -77,7 +77,7 @@ pub const TITLES: [[&str; 2]; 7] = [
     ["fire resistance tests", "structural fire experiments"],
     [
         "finite element fire resistance",
-        "thermal analysis fire beams",
+        "(OpenSees OR Abaqus) AND (fire OR FDS)",
     ],
     ["structural fire review", "fire resistance review"],
 ];
@@ -85,6 +85,19 @@ pub const TITLES: [[&str; 2]; 7] = [
 pub fn relevant(index: usize, title: &str) -> bool {
     let s = title.to_lowercase().replace([' ', '-'], "");
     let any = |terms: &[&str]| terms.iter().any(|term| s.contains(term));
+    if index == 5 {
+        let solver = any(&["opensees", "abaqus", "오픈시스", "아바쿠스"]);
+        let fds = title
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word.eq_ignore_ascii_case("fds"))
+            || any(&["firedynamicssimulator"]);
+        if (fds && solver)
+            || (solver && any(&["fire", "화재", "내화", "고온", "elevatedtemperature"]))
+            || (fds && any(&["structural", "heattransfer", "열전달", "구조부재"]))
+        {
+            return true;
+        }
+    }
     if index == 3 {
         return any(&[
             "seismic",
@@ -130,6 +143,23 @@ pub fn relevant(index: usize, title: &str) -> bool {
                 "steel", "구조", "건축", "부재", "기둥", "벽체",
             ]),
         }
+}
+
+#[test]
+fn saturday_fire_models() {
+    for title in [
+        "Coupled FDS–OpenSees analysis",
+        "FDS와 아바쿠스 연계",
+        "Fire resistance of beams using ABAQUS",
+        "OpenSeesPy for structures at elevated temperatures",
+        "Structural response using Fire Dynamics Simulator",
+        "Finite element thermal analysis of beams in fire",
+    ] {
+        assert!(relevant(5, title), "{title}");
+    }
+    assert!(!relevant(5, "Seismic analysis in OpenSees and Abaqus"));
+    assert!(!relevant(5, "Smoke visibility using FDS"));
+    assert!(!relevant(3, "FDS OpenSees"));
 }
 
 #[test]

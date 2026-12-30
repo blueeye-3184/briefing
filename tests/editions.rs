@@ -24,6 +24,12 @@ fn week_has_separate_titles_across_year_boundary() {
         let b = title("general", d);
         assert!(a.starts_with("[연구]") && a.contains(topic));
         assert!(b.starts_with(&format!("[{d}(")));
+        if d == "2027-01-02" {
+            for tool in ["FDS", "OpenSees", "Abaqus"] {
+                assert!(a.contains(tool));
+                assert!(!b.contains(tool));
+            }
+        }
         assert_ne!(a, b);
     }
 }
