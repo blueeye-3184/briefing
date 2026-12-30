@@ -187,6 +187,16 @@ fn alternate_topic_results_without_relaxing_verification() {
     assert!(!green_building("친환경 농산물 구매 의도"));
     assert!(green_building("Mass-Timber Buildings"));
     assert!(green_building("현대 황토 건축"));
+    for title in [
+        "CLT panels",
+        "집성재의 강도",
+        "목구조 접합부",
+        "Glulam joints",
+        "직교집성판",
+    ] {
+        assert!(green_building(title), "{title}");
+    }
+    assert!(!green_building("CLT in language teaching"));
     let rows = (0..5)
         .map(|i| {
             let mut row = sample();

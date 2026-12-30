@@ -12,11 +12,16 @@ fn latest_due_slot_uses_original_creation_time() {
         ("2027-01-01T08:16:59+09:00", "2026-12-31", 86399),
         ("2026-12-31T23:17:00Z", "2027-01-01", 0),
     ] {
-        let slot = Schedule::from_created(created).unwrap();
+        let slot = Schedule::for_edition(created, true).unwrap();
         assert_eq!(slot.date.0.to_string(), date);
         assert_eq!((slot.created - slot.due).num_seconds(), delay);
     }
     assert!(Schedule::from_created("").is_err());
+    let late = Schedule::for_edition("2027-01-01T00:10:00+09:00", false).unwrap();
+    assert_eq!(late.date.0.to_string(), "2026-12-31");
+    assert_eq!(late.due.to_rfc3339(), "2026-12-31T18:17:00+09:00");
+    let evening = Schedule::for_edition("2026-12-31T09:17:00Z", false).unwrap();
+    assert_eq!(evening.due, evening.created);
 }
 // 7일을 모두 검증하는 비게시 비교 실행입니다.
 #[test]

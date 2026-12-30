@@ -3,13 +3,14 @@ on:
   schedule:
     # 02:53 KST. Allow for delayed schedule delivery.
     - cron: '53 17 * * *'
+    - cron: '53 3 * * *'  # 12:53 KST
   workflow_dispatch:
     # Manual runs only test the clock and read the live run history.
 
 permissions: {}
 
 concurrency:
-  group: briefing-clock-${{ github.event_name }}
+  group: briefing-clock-${{ github.event.schedule || github.event_name }}
   cancel-in-progress: false
 
 jobs:
@@ -29,5 +30,6 @@ jobs:
         run: python3 .github/scripts/briefing_clock.py --test
       - name: Run clock or manual read-only check
         env:
+          CLOCK_EDITION: ${{ github.event.schedule == '53 3 * * *' && 'general' || 'research' }}
           GH_TOKEN: ${{ github.token }}
         run: python3 -u .github/scripts/briefing_clock.py

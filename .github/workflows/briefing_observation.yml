@@ -1,0 +1,41 @@
+name: Seven-day briefing observation
+on:
+  schedule:
+    - cron: '47 11 31 12 *'
+    - cron: '47 11 1-6 1 *'
+    - cron: '47 0 7 1 *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  observation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Check observation window
+        id: window
+        run: |
+          today=$(TZ=Asia/Seoul date +%F)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || ( "$today" > 2026-12-30 && "$today" < 2027-01-09 ) ]]; then
+            echo 'active=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: steps.window.outputs.active
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Summarize 14 expected publications
+        if: steps.window.outputs.active
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/monitor.py >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: steps.window.outputs.active
+        with:
+          name: observation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: observation.md
+          retention-days: 90
+          if-no-files-found: error

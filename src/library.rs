@@ -97,7 +97,12 @@ fn topic(date: &ReportDate) -> String {
     date.day().1.replace(',', "·")
 }
 fn link(id: &str, date: &ReportDate) -> Value {
-    json!({"type":"text","text":{"content":date.0.to_string(),"link":{"url":format!("https://www.notion.so/{}",id.replace('-',""))}}})
+    let label = if crate::schedule::research::active() {
+        format!("{} 연구", date.0)
+    } else {
+        date.0.to_string()
+    };
+    json!({"type":"text","text":{"content":label,"link":{"url":format!("https://www.notion.so/{}",id.replace('-',""))}}})
 }
 
 fn update_links(props: &Value, page: &str, date: &ReportDate) -> Result<Value> {
@@ -122,9 +127,13 @@ fn update_links(props: &Value, page: &str, date: &ReportDate) -> Result<Value> {
             ensure!(r["type"] == "text", "기존 링크 수동 확인 필요");
             if let Some(value) = r["text"]["content"].as_str()
                 && r["text"]["link"]["url"].is_string()
-                && let Ok(previous) = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                && let Ok(previous) =
+                    chrono::NaiveDate::parse_from_str(value.trim_end_matches(" 연구"), "%Y-%m-%d")
             {
-                ensure!(previous != date.0, "같은 날짜의 다른 브리핑 확인 필요");
+                ensure!(
+                    target["text"]["content"] != value,
+                    "같은 날짜의 다른 브리핑 확인 필요"
+                );
                 if previous > date.0 && insert_at.is_none() {
                     insert_at = Some(links.len());
                 }

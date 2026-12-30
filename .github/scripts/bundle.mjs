@@ -5,7 +5,7 @@ const [mode, date] = process.argv.slice(2);
 if (!/^\d{4}-\d\d-\d\d$/.test(date)) throw Error('Invalid report date');
 const key = Buffer.from(process.env.BUNDLE_KEY ?? '', 'hex');
 if (key.length !== 32) throw Error('Missing bundle key');
-const context = Buffer.from('daily-v1-' + date);
+const context = Buffer.from('daily-v2-' + (process.env.BRIEFING_EDITION ?? 'general') + '-' + date);
 if (mode === 'seal') {
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);

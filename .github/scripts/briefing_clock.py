@@ -24,33 +24,35 @@ def history():
                          "event,displayTitle,createdAt,status,conclusion"))
 
 
-def covered(runs, due, phase):
+def covered(runs, due, phase, edition="research"):
     day = due.date().isoformat()
     prefix = ("준비 " if phase == "prepare" else "게시 publish ") + day + " ·"
+    prefix = edition + " " + prefix
     for run in runs:
         if run["status"] == "completed" and run["conclusion"] != "success":
             continue
         if run["event"] == "workflow_dispatch" and run["displayTitle"].startswith(prefix):
             return True
-        if phase == "publish" and run["event"] == "schedule":
+        if phase == "publish" and run["event"] == "schedule" and run["displayTitle"].startswith(edition+" "):
             created = datetime.fromisoformat(run["createdAt"].replace("Z", "+00:00"))
             if due <= created < due + timedelta(days=1):
                 return True
     return False
 
 
-def dispatch(phase, day):
-    print(gh("workflow", "run", WORKFLOW, "--ref", "main", "-f", f"phase={phase}",
+def dispatch(phase, day, edition):
+    print(gh("workflow", "run", WORKFLOW, "--ref", "main", "-f", f"phase={phase}", "-f", f"edition={edition}",
              "-f", f"report_date={day}").strip())
 
 
-def clock(start, current, wait, read, send):
+def clock(start, current, wait, read, send, edition="research"):
+    morning = edition == "research"
     day = start.date()
-    due = start.replace(hour=8, minute=17, second=0, microsecond=0)
-    if start < start.replace(hour=2, minute=53, second=0, microsecond=0):
-        raise RuntimeError("Outside the morning schedule")
+    due = start.replace(hour=8 if morning else 18, minute=17, second=0, microsecond=0)
+    if start < start.replace(hour=2 if morning else 12, minute=53, second=0, microsecond=0):
+        raise RuntimeError("Outside the schedule")
     for phase, target in [
-        ("prepare", due.replace(hour=6, minute=0)),
+        ("prepare", due.replace(hour=6 if morning else 17, minute=0 if morning else 10)),
         ("publish", due),
         ("check", due.replace(minute=30)),
     ]:
@@ -72,11 +74,11 @@ def clock(start, current, wait, read, send):
         if phase == "publish":
             last_request = stamp
         try:
-            if covered(read(), due, mode):
+            if covered(read(), due, mode, edition):
                 print(phase, "already running or successful")
             else:
                 print(phase, "request", day)
-                send(mode, day.isoformat())
+                send(mode, day.isoformat(), edition)
         except (subprocess.CalledProcessError, json.JSONDecodeError):
             if phase == "check":
                 raise
@@ -85,7 +87,7 @@ def clock(start, current, wait, read, send):
 
 def test():
     due = datetime(2026, 12, 31, 8, 17, tzinfo=KST)
-    run = dict(event="workflow_dispatch", displayTitle="게시 publish 2026-12-31 · 브리핑 #1",
+    run = dict(event="workflow_dispatch", displayTitle="research 게시 publish 2026-12-31 · 브리핑 #1",
                status="completed", conclusion="success")
     assert covered([run], due, "publish")
     assert not covered([run], due, "prepare")
@@ -110,15 +112,21 @@ def test():
             return [run] if done and any(s.startswith("publish") for s in calls) else []
 
         clock(tick, lambda: tick, advance, read,
-              lambda mode, day: calls.append(mode + tick.strftime("%H%M")))
+              lambda mode, day, edition: calls.append(mode + tick.strftime("%H%M")))
         assert calls == expected, calls
+    assert not covered([run], due, "publish", "general")
+    tick = due.replace(hour=12,minute=53)
+    calls = []
+    clock(tick,lambda:tick,advance,lambda:[run],
+          lambda mode,day,edition:calls.append(edition+mode+tick.strftime("%H%M")), "general")
+    assert calls == ["generalprepare1710","generalpublish1817","generalpublish1830"]
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--test"]:
         test()
     elif os.getenv("GITHUB_EVENT_NAME") == "schedule":
-        clock(now(), now, time.sleep, history, dispatch)
+        clock(now(), now, time.sleep, history, dispatch, os.environ["CLOCK_EDITION"])
     else:
         print("Read-only check. Recent workflow runs:", len(history()))
         print("KST:", now().isoformat())

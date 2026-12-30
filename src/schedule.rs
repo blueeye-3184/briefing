@@ -3,6 +3,7 @@
 #[path = "../tests/regression/schedule.rs"]
 mod regression;
 // 날짜 계산과 요일 번호를 제공합니다.
+pub mod research;
 use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, Utc};
 
 // GitHub의 재실행에서도 최초 생성 시각을 기준으로 같은 예약 회차를 선택합니다.
@@ -14,10 +15,13 @@ pub struct Schedule {
 
 impl Schedule {
     pub fn from_created(raw: &str) -> anyhow::Result<Self> {
+        Self::for_edition(raw, research::active())
+    }
+    fn for_edition(raw: &str, research: bool) -> anyhow::Result<Self> {
         let kst = FixedOffset::east_opt(9 * 3600).unwrap();
         let created = DateTime::parse_from_rfc3339(raw)?.with_timezone(&kst);
-        // 08:17 이전에는 전날 예약이 가장 최근입니다.
-        let offset = Duration::minutes(8 * 60 + 17);
+        let hour = if research { 8 } else { 18 };
+        let offset = Duration::minutes(hour * 60 + 17);
         let date = (created - offset).date_naive();
         let due = (date.and_time(chrono::NaiveTime::MIN) + offset)
             .and_local_timezone(kst)
@@ -99,20 +103,39 @@ impl ReportDate {
     // 월요일을 0번으로 사용하는 기존 주제표를 조회합니다.
     pub fn day(&self) -> (&'static str, &'static str, [&'static str; 3]) {
         // 고정된 표에서 문자열을 빌려 사용합니다.
-        DAYS[self.0.weekday().num_days_from_monday() as usize]
+        let i = self.index();
+        if research::active() {
+            let (topic, keywords) = research::TOPICS[i];
+            (DAYS[i].0, topic, keywords)
+        } else {
+            DAYS[i]
+        }
+    }
+    pub fn index(&self) -> usize {
+        self.0.weekday().num_days_from_monday() as usize
+    }
+    pub fn technical(&self) -> bool {
+        !research::active() && self.index() == 2
     }
     // 날짜와 요일로 중복 검사용 페이지 제목을 만듭니다.
     pub fn title(&self) -> String {
         // 일정표의 요일과 주제를 동시에 가져옵니다.
         let (day, topic, _) = self.day();
         // 기존 Notion 제목 형식을 보존합니다.
-        format!("[{}({day})] {topic}", self.0)
+        let prefix = if research::active() { "[연구] " } else { "" };
+        format!("{prefix}[{}({day})] {topic}", self.0)
     }
     // 월 폴더와 주차 폴더를 기존 형식으로 계산합니다.
     pub fn folders(&self) -> [String; 2] {
         // 매월 1~7일을 1주차로 셉니다.
         [
-            self.0.format("%Y년 %m월").to_string(),
+            self.0
+                .format(if research::active() {
+                    "연구 브리핑 %Y년 %m월"
+                } else {
+                    "%Y년 %m월"
+                })
+                .to_string(),
             format!("{}주차 분석", (self.0.day() - 1) / 7 + 1),
         ]
     }

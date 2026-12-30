@@ -117,6 +117,12 @@ fn execute_with(
 ) -> Result<()> {
     // 외부 호출 전에 실행 기록을 초기화합니다.
     let mut audit = Audit::new(date)?;
+    audit.data["run"]["preview"] = json!(preview);
+    audit.data["run"]["edition"] = json!(if crate::schedule::research::active() {
+        "research"
+    } else {
+        "general"
+    });
     audit.data["run"]["report_date"] = json!(date.0.to_string());
     if let Some(slot) = schedule {
         let delay = (slot.created - slot.due).num_seconds();
@@ -287,6 +293,9 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
                 && audit.data["academic_search"]["status"] != "PROVIDER_INVALID_RESPONSE"),
         "학술 DB 검증 실패"
     );
+    if crate::schedule::research::active() {
+        ensure!(!papers.is_empty(), "연구 브리핑 근거 논문 없음");
+    }
     audit.stage = "PDF_EVIDENCE";
     audit.log("공개 PDF 근거 추출")?;
     let pdf = crate::verification::pdf::Index::collect(&papers);
@@ -316,20 +325,22 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
             history["reused"]
         );
     }
-    audit.stage = "SUPPLEMENT";
-    audit.log("공식 자료 및 뉴스 조회")?;
-    match crate::supplement::collect(&client, date) {
-        Ok(log) => {
-            let section = crate::supplement::render(&log);
-            let appended = !section.is_empty()
-                && crate::notion::blocks(&format!("{content}{section}")).is_ok();
-            if appended {
-                content.push_str(&section);
-            }
-            audit.data["supplement"] = json!({"appended":appended,"official":log["official"].as_array().map(Vec::len),"news":log["news"].as_array().map(Vec::len),
+    if !crate::schedule::research::active() {
+        audit.stage = "SUPPLEMENT";
+        audit.log("공식 자료 및 뉴스 조회")?;
+        match crate::supplement::collect(&client, date) {
+            Ok(log) => {
+                let section = crate::supplement::render(&log);
+                let appended = !section.is_empty()
+                    && crate::notion::blocks(&format!("{content}{section}")).is_ok();
+                if appended {
+                    content.push_str(&section);
+                }
+                audit.data["supplement"] = json!({"appended":appended,"official":log["official"].as_array().map(Vec::len),"news":log["news"].as_array().map(Vec::len),
                 "providers":log["providers"],"feeds":log["feeds"],"deficits":log["deficits"]});
+            }
+            Err(_) => audit.data["supplement"] = json!({"error":"collection_failed"}),
         }
-        Err(_) => audit.data["supplement"] = json!({"error":"collection_failed"}),
     }
     let today = ReportDate::today().0;
     if date.0 < today && audit.data.get("schedule").is_none() {
@@ -346,7 +357,7 @@ fn pipeline(date: &ReportDate, preview: bool, audit: &mut Audit) -> Result<&'sta
     audit.save()?;
     // Notion 전송 전 상한과 본문 구조를 확인합니다.
     let blocks = crate::notion::blocks(&content)?;
-    let trace = crate::trace::record(&blocks, &papers, date.day().0 == "수요일");
+    let trace = crate::trace::record(&blocks, &papers, date.technical());
     if let Some(issues) = trace["issues"].as_array()
         && !issues.is_empty()
     {

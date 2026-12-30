@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 
 // 작성 모델은 재시도 목록에서도 제외한다. 검토 전용 요청에는 작성자의 판정을 보내지 않는다.
 pub(super) fn reviewers(author: &str) -> Vec<&'static str> {
-    [MODELS[3], MODELS[4], MODELS[0], MODELS[1], MODELS[2]]
+    [MODELS[2], MODELS[1], MODELS[3], MODELS[0]]
         .into_iter()
         .filter(|m| *m != author)
         .collect()
@@ -64,6 +64,8 @@ pub(super) fn review(
                             | "RATE_LIMITED"
                             | "MAX_TOKENS"
                             | "INVALID_REVIEW"
+                            | "BUDGET"
+                            | "INVALID_RESPONSE"
                     ) && Instant::now() < deadline,
                     "Gemini review {code}"
                 );
@@ -99,6 +101,7 @@ pub(super) fn prompt(body: &str, papers: &[Paper]) -> String {
 동일한 의미의 번역과 표준 환산을 허용한다. 동일 차원은 SI 단위로 통일하고 분수는 분자÷분모×100으로 검산한 뒤 주장에 표시된 소수 자리까지 반올림하라. 원문과 환산 결과가 같으면 OK다.
 비율이 두 개면 두 비율의 차이는 %p, 그 차이를 최초 비율로 나눈 값은 상대 변화율이다. 유효 표본과 제외한 표본은 분모를 구별하라. 비교 대상을 명시적으로 제외한 경우 그 대상을 기준으로 삼은 주장은 BASE로 판정하라.
 자료가 가능성만 제시하고 본문도 가능성으로 표현했다면 OK다. narrative review는 서술형 문헌고찰과 같은 뜻이다. 용어가 어느 언어로 쓰였는지보다 연구 설계와 결론의 강도를 비교하라.
+내화와 내진, 실험과 해석, 하중비와 내화시간, 온도와 가열시간을 구분하라. 다른 재료로 결과를 일반화하면 SCOPE, 시험체·경계조건·판정 기준이 초록에 없는데 단정하면 PENDING이다.
 각 줄마다 가장 심각한 판정 하나를 선택하라. 표의 각 행은 본문을 떼어 내고 읽어도 표본, 비교 대상과 성립 조건을 알 수 있어야 한다. 조건이 빠진 경우 PENDING, 서술형 고찰을 메타 분석으로 바꾼 경우 SCOPE, 가능성을 확정 원인으로 단정하면 CAUSE다. 명백한 모순은 다음 코드로 분류한다.
 VALUE 수치·평균·최대·분모 오류, UNIT 단위 혼동(%와 %p, t-C와 tCO₂ 등), BASE 비교 대상 변경(예: 수계산과 법규),
 SCOPE 연구 조건·대상 왜곡 또는 모의 예측을 관측으로 단정, CAUSE 상관을 인과로 단정, SOURCE 존재하지 않는 번호나 잘못된 인용.

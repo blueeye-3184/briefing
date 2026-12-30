@@ -2,10 +2,12 @@
 set -euo pipefail
 day=${REPORT_DATE:-$(TZ=Asia/Seoul date +%F)}
 if [[ $GITHUB_EVENT_NAME == schedule ]]; then
-  day=$(date -u -d "@$(( $(date -d "$CREATED_AT" +%s) + 2580 ))" +%F)
+  offset=2580
+  if [[ $BRIEFING_EDITION == general ]]; then offset=-33420; fi
+  day=$(date -u -d "@$(( $(date -d "$CREATED_AT" +%s) + offset ))" +%F)
 fi
 [[ $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
-name="daily-v1-$day"
+name="daily-v2-$BRIEFING_EDITION-$day"
 echo "name=$name" >> "$GITHUB_OUTPUT"
 if [[ $PHASE == prepare ]]; then
   [[ $day == "$(TZ=Asia/Seoul date +%F)" && $BUNDLE_KEY =~ ^[[:xdigit:]]{64}[[:space:]]*$ ]]
