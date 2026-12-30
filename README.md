@@ -169,4 +169,4 @@ cargo run --locked -- attach-reviewed <DOI_HTTPS_URL> <출판사_PDF_HTTPS_URL> 
 
 ## 2026-12-30 일일 브리핑 예약 분리
 
-[일일 예약 운영 안내](docs/operations/daily-stages.md)에 따라 한국 시간 06시 준비, 08시 17분 게시 요청, 08시 30분 실행 상태 점검을 분리한다. PC에 로그인하지 않은 동안에는 기존 GitHub 예약이 게시를 시도한다.
+[일일 예약 운영 안내](docs/operations/daily-stages.md)에 따라 한국 시간 06시 준비, 08시 17분 게시 요청, 08시 30분 실행 상태 점검을 분리한다. GitHub Actions에서 전 과정을 실행한다. PC와 외부 예약 서비스는 필요하지 않다. 기존 08시 17분 예약도 보조 수단으로 유지한다.
