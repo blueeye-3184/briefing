@@ -250,6 +250,9 @@ pub fn scan(body: &str, papers: &[Paper], wed: bool, e: &Evidence) -> Value {
     let mut entries = Vec::new();
     let mut heading = None;
     let anchors = attribution::Anchors::new(papers);
+    if crate::schedule::research::active() && !papers.is_empty() && !CITE.is_match(body) {
+        rows.push(json!({"kind":"citation","line":1,"offset":0,"status":"ERROR","reason":"MISSING_RESEARCH_CITATIONS","sources":[]}));
+    }
     for (i, line) in body.lines().enumerate() {
         let n = i + 1;
         heading = scope(heading, line, n, citations(line, wed, papers.len()));
@@ -289,6 +292,9 @@ pub fn scan(body: &str, papers: &[Paper], wed: bool, e: &Evidence) -> Value {
         }
     }
     let tables = tables::crosscheck(&entries, &mut rows);
+    if crate::schedule::research::active() {
+        mark_unverified_conditions(body, papers, &mut rows);
+    }
     let mut report = summarize(body, rows);
     report["tables"] = tables;
     pdf::locate(&mut report, e);
@@ -303,6 +309,47 @@ fn summarize(body: &str, rows: Vec<Value>) -> Value {
         .unwrap_or("NO_CLAIMS");
     json!({"body_sha256":hash(body),"status":status,"pass":rows.iter().filter(|x|x["kind"]=="quantity" && x["status"]=="PASS").count(),"errors":count("ERROR"),"pending":count("PENDING"),"warnings":count("WARNING"),"items":rows})
 }
+
+// 연구용 본문에서 원문을 확인해야 할 실험 조건을 검토 목록에 남긴다.
+fn mark_unverified_conditions(body: &str, papers: &[Paper], rows: &mut Vec<Value>) {
+    for (i, line) in body.lines().enumerate() {
+        if line.starts_with('#') || line.contains("확인 불가") {
+            continue;
+        }
+        let terms = [
+            "하중비",
+            "경계조건",
+            "가열곡선",
+            "가열 곡선",
+            "내화시간",
+            "내화 시간",
+            "내화 판정",
+            "파괴모드",
+            "파괴 모드",
+            "층간변위",
+        ];
+        if !terms.iter().any(|word| line.contains(word)) {
+            continue;
+        }
+        let ids = citations(line, false, papers.len()).unwrap_or_default();
+        if ids.is_empty()
+            || !rows
+                .iter()
+                .any(|x| x["line"] == i + 1 && x["status"] == "PASS" && x["kind"] == "quantity")
+        {
+            rows.push(json!({"kind":"condition","line":i+1,"offset":0,"status":"PENDING","reason":"CHECK_TEST_CONDITIONS","sources":ids}));
+        }
+    }
+}
+
+#[test]
+fn research_condition_without_citation_is_pending() {
+    let mut rows = Vec::new();
+    mark_unverified_conditions("가열곡선은 표준곡선이다.\n하중비 확인 불가", &[], &mut rows);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["status"], "PENDING");
+}
+
 #[cfg(test)]
 #[path = "../tests/regression/verification.rs"]
 mod tests;

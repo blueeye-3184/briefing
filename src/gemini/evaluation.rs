@@ -71,6 +71,15 @@ pub fn run(validation: bool) -> Result<()> {
     let client = crate::run::http()?;
     let key = std::env::var("GEMINI_API_KEY")?;
     ensure!(!key.trim().is_empty(), "Gemini 키 누락");
+    let reviewers_to_test = match std::env::var("EVALUATE_MODEL") {
+        Ok(name) => vec![
+            *MODELS
+                .iter()
+                .find(|m| **m == name)
+                .ok_or_else(|| anyhow::anyhow!("Unknown evaluation model"))?,
+        ],
+        Err(_) => semantic::reviewers(""),
+    };
     let dir = std::path::Path::new(if validation {
         "artifacts/validation"
     } else {
@@ -89,7 +98,7 @@ pub fn run(validation: bool) -> Result<()> {
         let verdict = semantic::review(
             &body,
             &papers,
-            &semantic::reviewers(""),
+            &reviewers_to_test,
             deadline,
             &mut audit,
             &mut |model, prompt, end, a| call(&client, &key, model, prompt, end, a),

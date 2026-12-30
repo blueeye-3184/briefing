@@ -24,11 +24,13 @@ elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
   created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at 2>/dev/null || true)
   if [[ -n "$created" ]]; then
     epoch=$(date -d "$created" +%s)
-    REPORT_DATE=$(date -d "@$((epoch-8*3600-17*60))" +%F)
-    due=$(date -d "$REPORT_DATE 08:17:00" +%s)
+    hour=8
+    if [[ ${BRIEFING_EDITION:-} == general ]]; then hour=18; fi
+    REPORT_DATE=$(date -d "@$((epoch-hour*3600-17*60))" +%F)
+    due=$(date -d "$REPORT_DATE $hour:17:00" +%s)
     if [[ "$PHASE" == start ]]; then
       delay=$((now-due))
-      timing=" · 예약 08:17 · 지연 $((delay/60))분 $((delay%60))초"
+      timing=" · 예약 $hour:17 · 지연 $((delay/60))분 $((delay%60))초"
       if (( delay >= 900 )); then
         timing=" · ⚠️ 15분 이상 지연$timing"
         echo "::warning::브리핑$timing"
@@ -54,7 +56,12 @@ elif [[ "$PUBLISH" == skipped ]]; then
 else
   result="❌ 게시 작업 실패"
 fi
-message="$REPORT_DATE 브리핑 $result · $mode · $(date -d "@$now" +%T) KST$timing${DETAIL:+ · $DETAIL}"
+edition=""
+case "${BRIEFING_EDITION:-}" in
+  research) edition="오전 연구 " ;;
+  general) edition="오후 종합 " ;;
+esac
+message="$REPORT_DATE ${edition}브리핑 $result · $mode · $(date -d "@$now" +%T) KST$timing${DETAIL:+ · $DETAIL}"
 echo "$message" >> "$GITHUB_STEP_SUMMARY"
 link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 status=미설정

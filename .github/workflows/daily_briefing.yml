@@ -1,5 +1,6 @@
 name: Daily Gemini-Notion Briefing (Rust)
 run-name: >-
+  ${{ github.event.schedule == '17 23 * * *' && 'research' || inputs.edition || 'general' }}
   ${{ github.event_name == 'pull_request' && format('PR #{0} 검증', github.event.number)
       || github.event_name == 'schedule' && '정기 게시'
       || inputs.preview_only && '미리보기 (게시 없음)'
@@ -11,8 +12,14 @@ on:
     branches: [main]
   schedule:
     - cron: '17 23 * * *'
+    - cron: '17 9 * * *'
   workflow_dispatch:
     inputs:
+      edition:
+        type: choice
+        description: 오전 연구 또는 오후 종합
+        options: [general, research]
+        default: general
       phase:
         type: choice
         description: 준비만 실행하거나 준비본을 게시
@@ -31,7 +38,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: daily-briefing-${{ github.ref }}-${{ inputs.phase || github.event_name }}
+  group: daily-briefing-${{ github.ref }}-${{ github.event.schedule || inputs.edition }}-${{ inputs.phase || github.event_name }}
   cancel-in-progress: false
 
 jobs:
@@ -63,6 +70,8 @@ jobs:
           check cargo fmt --check
           check bash tests/notify.sh
           check bash tests/bundle.sh
+          check python3 .github/scripts/briefing_clock.py --test
+          check python3 -B tests/observation.py
           check cargo clippy --all-targets --locked -- -D warnings
           check cargo test --locked
           check cargo build --locked --release
@@ -91,6 +100,8 @@ jobs:
           retention-days: 2
 
   briefing:
+    env:
+      BRIEFING_EDITION: ${{ github.event.schedule == '17 23 * * *' && 'research' || inputs.edition || 'general' }}
     name: ${{ inputs.preview_only && 'Preview without publishing' || 'Publish and verify Notion' }}
     outputs:
       detail: ${{ steps.summary.outputs.detail }}
@@ -141,16 +152,7 @@ jobs:
           fi
           command -v prlimit
           pdftotext -v
-      - name: Preview without publishing
-        if: inputs.preview_only
-        env:
-          REPORT_DATE: ${{ inputs.report_date }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
-          OPENALEX_MAILTO: ${{ secrets.OPENALEX_MAILTO || 'blueeye.research@gmail.com' }}
-        run: bin/daily-briefing preview "${REPORT_DATE:-$(TZ=Asia/Seoul date +%F)}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: ${{ !inputs.preview_only }}
         with:
           path: support
           sparse-checkout: .github/scripts
@@ -167,6 +169,20 @@ jobs:
         run: |
           cp -r support/.github .
           bash .github/scripts/stages.sh
+      - name: Determine remaining internal attempt budget
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ${BRIEFING_PHASE:-} == resume || ${BRIEFING_PHASE:-} == skip ]]; then exit 0; fi
+          python3 support/.github/scripts/monitor.py budget
+      - name: Preview without publishing
+        if: inputs.preview_only
+        env:
+          REPORT_DATE: ${{ inputs.report_date }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
+          OPENALEX_MAILTO: ${{ secrets.OPENALEX_MAILTO || 'blueeye.research@gmail.com' }}
+        run: bin/daily-briefing preview "${REPORT_DATE:-$(TZ=Asia/Seoul date +%F)}"
       - name: Publish requested briefing
         if: ${{ !inputs.preview_only }}
         env:
@@ -201,7 +217,7 @@ jobs:
           NAME: ${{ steps.bundle.outputs.name }}
         run: |
           tar -cf ready.tar ready
-          node .github/scripts/bundle.mjs seal "${NAME#daily-v1-}"
+          node .github/scripts/bundle.mjs seal "${NAME: -10}"
       - name: Save prepared briefing
         if: inputs.phase == 'prepare' && env.BRIEFING_PHASE == 'prepare' && hashFiles('ready/report.json') != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -284,6 +300,7 @@ jobs:
           sparse-checkout: .github/scripts
       - name: Slack start
         env:
+          BRIEFING_EDITION: ${{ inputs.edition }}
           PHASE: start
           ALERT_RECORD: slack-start.md
           REPORT_DATE: ${{ inputs.report_date }}
@@ -313,6 +330,7 @@ jobs:
           sparse-checkout: .github/scripts
       - name: Slack finish
         env:
+          BRIEFING_EDITION: ${{ github.event.schedule == '17 23 * * *' && 'research' || inputs.edition || 'general' }}
           PHASE: finish
           ALERT_RECORD: slack-finish.md
           BUILD: ${{ needs.test.result }}

@@ -176,9 +176,42 @@ fn preliminary(row: &Value, wed: bool) -> Result<Paper, Grade> {
     candidate(row, wed).ok_or(Grade::Rejected)
 }
 
+// 화요일 목조 건축의 재료와 접합부를 한 번의 제목 검색으로 보완한다.
+const TIMBER_SEARCH: &str = r#""cross-laminated timber" OR glulam OR "glued laminated timber" OR "timber connections" OR "timber joints" OR "CLT panels" OR "CLT walls" OR 집성재 OR "목구조 접합부" OR "직교집성판""#;
+
 fn green_building(title: &str) -> bool {
     let t = normalized(title).replace('-', " ");
+    let compact = t.replace(' ', "");
+    if ["집성재", "직교집성판"]
+        .iter()
+        .any(|word| compact.contains(word))
+    {
+        return true;
+    }
+    if t.split(|c: char| !c.is_alphanumeric())
+        .any(|word| word == "clt")
+        && [
+            "panel",
+            "wall",
+            "joint",
+            "connection",
+            "seismic",
+            "fire",
+            "floor",
+            "beam",
+            "column",
+            "구조",
+            "벽",
+            "내화",
+            "내진",
+        ]
+        .iter()
+        .any(|word| t.contains(word))
+    {
+        return true;
+    }
     [
+        "glulam",
         "목조",
         "목재",
         "목구조",
@@ -233,7 +266,9 @@ fn assess(
             Ok(_) if row["off_topic"] == true => {
                 (Grade::Rejected, json!({"reason":"topic_mismatch"}))
             }
-            Ok(_) if papers.len() >= 10 => (Grade::NotChecked, json!({"reason":"target_reached"})),
+            Ok(_) if papers.len() >= crate::schedule::research::target() => {
+                (Grade::NotChecked, json!({"reason":"target_reached"}))
+            }
             Ok(p) => {
                 if let Some(m) = crossref(&p) {
                     let (grade, detail) = review::classify(&p, &m, wed);
@@ -291,7 +326,8 @@ pub fn search(
         None
     };
     let (day, topic, keywords) = date.day();
-    let wed = day == "수요일";
+    let wed = date.technical();
+    let research = crate::schedule::research::active();
     std::fs::create_dir_all("artifacts")?;
     let key = std::env::var("OPENALEX_API_KEY").unwrap_or_default();
     let mail =
@@ -328,7 +364,12 @@ pub fn search(
     if !ids.is_empty() {
         queries.push(("", format!("{filter},doi:{}", ids.join("|")), "DOI_batch"));
     }
-    if let Some(terms) = daily_topics(&mode, day) {
+    let titles = if research && published.is_none() {
+        Some(crate::schedule::research::TITLES[date.index()])
+    } else {
+        daily_topics(&mode, day)
+    };
+    if let Some(terms) = titles {
         for term in terms {
             queries.push((
                 "",
@@ -351,8 +392,23 @@ pub fn search(
             queries.push(("", format!("{filter},doi:{}", ids.join("|")), "Published"));
         }
     }
+    if !research && day == "화요일" && published.is_none() {
+        // 먼저 받은 DOI를 보존하므로 주제별 순위가 있는 결과를 앞에 둔다.
+        queries.insert(
+            0,
+            (
+                "",
+                format!(
+                    "{filter},title.search:{TIMBER_SEARCH},to_publication_date:{}",
+                    date.0
+                ),
+                "OpenAlex_timber",
+            ),
+        );
+    }
     let query_count = queries.len();
     for (keyword, filter, origin) in queries {
+        let by_title = matches!(origin, "OpenAlex_timber" | "OpenAlex_topic");
         let before = oa.fallback_hits;
         let result = oa.get(
             &mut cache,
@@ -364,7 +420,7 @@ pub fn search(
                     ("per_page", if keyword.is_empty() { "25" } else { "20" }),
                     ("mailto", mail.as_str()),
                 ]);
-                if origin == "OpenAlex_topic" {
+                if by_title {
                     req = req.query(&[("sort", "publication_date:desc")]);
                 }
                 if !keyword.is_empty() {
@@ -385,10 +441,15 @@ pub fn search(
                 });
             }
             for (position, item) in batch.iter_mut().enumerate() {
-                if origin == "OpenAlex_topic" {
+                if by_title {
                     item["topic_position"] = json!(position);
                 }
-                if published.is_none() && day == "화요일" && !green_building(field(item, "/title"))
+                if published.is_none()
+                    && (if research {
+                        !crate::schedule::research::relevant(date.index(), field(item, "/title"))
+                    } else {
+                        day == "화요일" && !green_building(field(item, "/title"))
+                    })
                 {
                     item["off_topic"] = json!(true);
                 }
@@ -440,7 +501,7 @@ pub fn search(
         "SEARCH_GENUINE_EMPTY"
     };
     let degraded = status != "SEARCH_GENUINE_EMPTY"
-        && (papers.len() < 10
+        && (papers.len() < crate::schedule::research::target()
             || oa.rate_limited_count + cr.rate_limited_count > 0
             || oa.unavailable
             || cr.unavailable
