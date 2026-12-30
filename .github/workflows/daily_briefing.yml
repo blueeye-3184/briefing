@@ -3,7 +3,8 @@ run-name: >-
   ${{ github.event_name == 'pull_request' && format('PR #{0} 검증', github.event.number)
       || github.event_name == 'schedule' && '정기 게시'
       || inputs.preview_only && '미리보기 (게시 없음)'
-      || '수동 게시' }} · 브리핑 #${{ github.run_number }}
+      || inputs.phase == 'prepare' && format('준비 {0}', inputs.report_date)
+      || format('게시 publish {0}', inputs.report_date) }} · 브리핑 #${{ github.run_number }}
 
 on:
   pull_request:
@@ -12,6 +13,11 @@ on:
     - cron: '17 23 * * *'
   workflow_dispatch:
     inputs:
+      phase:
+        type: choice
+        description: 준비만 실행하거나 준비본을 게시
+        options: [publish, prepare]
+        default: publish
       preview_only:
         description: '검증 미리보기만 실행 (Notion과 Slack에 쓰지 않음)'
         type: boolean
@@ -25,7 +31,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: daily-briefing-${{ github.ref }}
+  group: daily-briefing-${{ github.ref }}-${{ inputs.phase || github.event_name }}
   cancel-in-progress: false
 
 jobs:
@@ -56,6 +62,7 @@ jobs:
           }
           check cargo fmt --check
           check bash tests/notify.sh
+          check bash tests/bundle.sh
           check cargo clippy --all-targets --locked -- -D warnings
           check cargo test --locked
           check cargo build --locked --release
@@ -87,6 +94,7 @@ jobs:
     name: ${{ inputs.preview_only && 'Preview without publishing' || 'Publish and verify Notion' }}
     outputs:
       detail: ${{ steps.summary.outputs.detail }}
+      duplicate: ${{ steps.summary.outputs.duplicate }}
     needs: test
     if: >-
       ${{ !cancelled() && needs.test.result == 'success' &&
@@ -141,6 +149,24 @@ jobs:
           OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
           OPENALEX_MAILTO: ${{ secrets.OPENALEX_MAILTO || 'blueeye.research@gmail.com' }}
         run: bin/daily-briefing preview "${REPORT_DATE:-$(TZ=Asia/Seoul date +%F)}"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: ${{ !inputs.preview_only }}
+        with:
+          path: support
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Find prepared briefing
+        id: bundle
+        if: ${{ !inputs.preview_only }}
+        env:
+          PHASE: ${{ inputs.phase }}
+          REPORT_DATE: ${{ inputs.report_date }}
+          CREATED_AT: ${{ steps.clock.outputs.created }}
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_KEY: ${{ secrets.BRIEFING_BUNDLE_KEY }}
+        run: |
+          cp -r support/.github .
+          bash .github/scripts/stages.sh
       - name: Publish requested briefing
         if: ${{ !inputs.preview_only }}
         env:
@@ -157,6 +183,10 @@ jobs:
           DATA_GO_KR_API_KEY: ${{ secrets.DATA_GO_KR_API_KEY }}
           BRIEFING_WORKFLOW_SLACK: '1'
         run: |
+          if [[ ${BRIEFING_PHASE:-} == skip ]]; then
+            echo 'Already prepared'
+            exit 0
+          fi
           if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
             bin/daily-briefing scheduled "$CREATED_AT"
           elif [[ -n "$REPORT_DATE" ]]; then
@@ -164,6 +194,22 @@ jobs:
           else
             bin/daily-briefing run
           fi
+      - name: Seal prepared briefing
+        if: inputs.phase == 'prepare' && !inputs.preview_only && hashFiles('ready/report.json') != '' && env.BRIEFING_PHASE == 'prepare'
+        env:
+          BUNDLE_KEY: ${{ secrets.BRIEFING_BUNDLE_KEY }}
+          NAME: ${{ steps.bundle.outputs.name }}
+        run: |
+          tar -cf ready.tar ready
+          node .github/scripts/bundle.mjs seal "${NAME#daily-v1-}"
+      - name: Save prepared briefing
+        if: inputs.phase == 'prepare' && env.BRIEFING_PHASE == 'prepare' && hashFiles('ready/report.json') != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ${{ steps.bundle.outputs.name }}
+          path: ready.enc
+          retention-days: 2
+          if-no-files-found: error
       - name: Save public academic metadata
         if: always() && hashFiles('artifacts/paper-review-*.json') != ''
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
@@ -178,6 +224,7 @@ jobs:
           mkdir -p artifacts
           echo "# 브리핑 운영 시험 · $GITHUB_RUN_ID / $GITHUB_RUN_ATTEMPT" > artifacts/operation.md
           if [[ -s artifacts/manifest.json ]]; then
+            jq -r '"duplicate=" + ((.run.status == "PUBLISHED_TEXT" and .academic_search.status == "NOT_STARTED")|tostring)' artifacts/manifest.json >> "$GITHUB_OUTPUT"
             jq -r '
               "- 대상일 \(.run.report_date) · \(.run.status) · Notion \(.notion.status)",
               (if .verification then "- 검증 \(.verification.status) · 정량 일치 \(.verification.pass)건 · 경고 \(.verification.warnings)건 · 오류 \(.verification.errors)건 · 대기 \(.verification.pending_lines)줄 · 의미 \(.verification.semantic)" else empty end),
@@ -223,7 +270,7 @@ jobs:
           if-no-files-found: warn
 
   notify_start:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.preview_only && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    if: inputs.phase == 'publish' && !inputs.report_date && (github.event_name == 'workflow_dispatch' && !inputs.preview_only && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     continue-on-error: true
@@ -252,7 +299,7 @@ jobs:
 
   notify_finish:
     needs: [test, briefing]
-    if: always() && !inputs.preview_only && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
+    if: always() && !inputs.preview_only && (needs.briefing.result != 'success' || (inputs.phase != 'prepare' && needs.briefing.outputs.duplicate != 'true')) && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     continue-on-error: true
