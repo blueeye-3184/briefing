@@ -13,6 +13,7 @@ $options = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoin
 $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
 foreach ($phase in $tasks.Keys) {
     $action = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument "-WindowStyle Hidden -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$script`" -Phase $phase"
-    $trigger = New-ScheduledTaskTrigger -Daily -At $tasks[$phase]
+    $start = (Get-Date).Date.AddDays(1).Add([TimeSpan]::Parse($tasks[$phase]))
+    $trigger = New-ScheduledTaskTrigger -Daily -At $start
     Register-ScheduledTask -TaskName "DailyBriefing-$phase" -Action $action -Trigger $trigger -Settings $options -Principal $principal | Select-Object TaskName,State
 }
