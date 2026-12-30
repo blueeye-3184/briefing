@@ -165,3 +165,8 @@ cargo run --locked -- attach-reviewed <DOI_HTTPS_URL> <출판사_PDF_HTTPS_URL> 
 이 명령은 지정한 PDF를 재다운로드해 해시를 대조한 뒤 Notion에 쓴다. 검증된 단일 DOI 행과 허용된 라이선스가 필요하다. 기존 첨부나 해시가 있으면 중단한다. 성공 출력에 기록된 DOI·바이트 수·SHA-256 및 검증 시각을 보관한다.
 
 [1차 감사와 실패 기록](docs/incidents/2026-12-29-phase-5-6.md)
+
+
+## 2026-12-30 일일 브리핑 예약 분리
+
+[일일 예약 운영 안내](docs/operations/daily-stages.md)에 따라 한국 시간 06시 준비, 08시 17분 게시 요청, 08시 30분 실행 상태 점검을 분리한다. PC에 로그인하지 않은 동안에는 기존 GitHub 예약이 게시를 시도한다.

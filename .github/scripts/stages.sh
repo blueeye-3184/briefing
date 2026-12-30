@@ -8,7 +8,7 @@ fi
 name="daily-v1-$day"
 echo "name=$name" >> "$GITHUB_OUTPUT"
 if [[ $PHASE == prepare ]]; then
-  [[ $day == "$(TZ=Asia/Seoul date +%F)" && ${#BUNDLE_KEY} == 64 ]]
+  [[ $day == "$(TZ=Asia/Seoul date +%F)" && $BUNDLE_KEY =~ ^[[:xdigit:]]{64}[[:space:]]*$ ]]
 fi
 # An API outage must not silently trigger another generation.
 run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name" \
